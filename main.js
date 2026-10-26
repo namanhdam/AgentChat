@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, screen, protocol, session } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, screen, protocol, session, Notification } = require('electron')
 const { execFileSync, execFile, spawn } = require('child_process')
 const { randomUUID, createHash, randomBytes } = require('crypto')
 const { promisify } = require('util')
@@ -847,6 +847,8 @@ async function post(dir, from, text, extra = {}, appendOptions = {}) {
   }
   logGenerations.set(root, appended.generation)
   win?.webContents.send('message', dir, appended.message, { generation: appended.generation, total: appended.total, totals: appended.totals })
+  if (from === 'user') userActiveOn.set(boxKey(root), { root, day: localDate() })
+  queueActivity(root, appended.message).catch(e => console.error('Không ghi được hoạt động Team Brain:', e.message))
   return { ...appended.message, ...(appended.taskError ? { taskError: appended.taskError } : {}) }
 }
 
@@ -927,7 +929,8 @@ async function terminal(job, result, waiting = false) {
     : result.outcome === 'timeout' ? `@${job.name} quá giờ${waiting ? ' khi chờ khóa' : ''}`
       : result.outcome === 'error' ? `@${job.name} lỗi: ${result.text}` : result.text
   const msg = await post(job.dir, result.outcome === 'success' ? job.name : 'system', text,
-    { runId: job.runId, agent: job.name, cli: job.agent.cli, ...(result.model ? { model: result.model } : {}), outcome: result.outcome, usage: result.usage,
+    { runId: job.runId, agent: job.name, cli: job.agent.cli, ...(result.model ? { model: result.model } : {}), ...(job.agent.effort ? { effort: job.agent.effort } : {}),
+      outcome: result.outcome, usage: result.usage,
       chainId: job.chain?.id || null, sourceSeqs: (job.sourceRefs || []).map(r => r.seq),
       contextInputTokens: result.contextInputTokens ?? null,
       ...(result.taskUpdates?.length ? { taskUpdates: result.taskUpdates } : {}),
@@ -1402,7 +1405,7 @@ async function ask(dir, agent, hops, special = null, chain = null, trigger = nul
   // what asked for this turn: a user message's seq (so taking that message back can cancel it), anything else 'other'
   const reason = !special && !retryContext && !grantRequestId && trigger?.from === 'user' && Number.isInteger(trigger.seq) ? trigger.seq : 'other'
   const waitingTurn = () => {
-    if (special?.kind === 'summary' || retryContext || grantRequestId) return null
+    if (special?.kind || retryContext || grantRequestId) return null
     const waiting = jobs.find(job => job.key === runKey(root, agent.name) && job.chain === chain
       && !job.finished && job.phase === 'queued' && !job.kind)
     if (waiting) {
@@ -1421,14 +1424,14 @@ async function ask(dir, agent, hops, special = null, chain = null, trigger = nul
   if (!grantRequestId) clearPending(root, agent.name)
   let setupError
   try { await ensureTrustedConfig(root) } catch (e) { setupError = e.message }
-  try { if (special?.kind !== 'summary' && !setupError) migrateTaskScope(dir) } catch (e) { if (String(agent.name).toLowerCase() === 'pm') setupError ||= `Không nâng được quyền task cho PM: ${e.message}` }
+  try { if (!special?.kind && !setupError) migrateTaskScope(dir) } catch (e) { if (String(agent.name).toLowerCase() === 'pm') setupError ||= `Không nâng được quyền task cho PM: ${e.message}` }
   agent = core.team(dir).find(a => a.name === agent.name) || agent
-  if (special?.kind === 'summary') agent = { ...agent, effort: agent.effort && 'low', resume: false, allowedCommands: [], permissions: { mode: 'edit', allowTools: [], networkAccess: false }, owns: [], readOnly: true }
+  if (special?.kind) agent = { ...agent, effort: agent.effort && 'low', resume: false, allowedCommands: [], permissions: { mode: 'edit', allowTools: [], networkAccess: false }, owns: [], readOnly: true }
   const scope = core.normalizeScope(agent, root)
   let workspace = { cwd: root, workspaceId: null, branch: null, worktree: false }
-  if (special?.kind !== 'summary' && !setupError) try { workspace = await prepareWorkspace(root, agent) } catch (e) { setupError ||= e.message } // unconfirmed config creates no worktrees
+  if (!special?.kind && !setupError) try { workspace = await prepareWorkspace(root, agent) } catch (e) { setupError ||= e.message } // unconfirmed config creates no worktrees
   let taskIds = [], taskSemanticKeys = {}
-  if (special?.kind !== 'summary') try {
+  if (!special?.kind) try {
     const board = await core.taskBoardIndexed(root)
     if (!board.error) for (const task of board.tasks) {
       const key = taskSemanticKeys[task.id] = `${task.id}:${taskSemanticKey(task)}`
@@ -1684,13 +1687,13 @@ async function executeJob(job) {
   if (!result) {
     const latest = core.team(job.root).find(agent => agent.name === job.name), runAgent = latest
       ? { ...job.agent, sessionTokenLimit: latest.sessionTokenLimit, sessionConfigError: latest.sessionConfigError } : job.agent
-    if (job.kind !== 'summary' && (runAgent.sessionConfigError || runAgent.permissionConfigError)) result = { outcome: 'error',
+    if (!job.kind && (runAgent.sessionConfigError || runAgent.permissionConfigError)) result = { outcome: 'error',
       text: runAgent.sessionConfigError || runAgent.permissionConfigError, usage: zeroUsage() }
     else {
-      if (job.kind !== 'summary') await pullMemoryBeforeRun(job.root)
+      if (!job.kind) await pullMemoryBeforeRun(job.root)
       result = await core.run(job.root, runAgent, {
-      cwd: job.cwd || job.root, workspaceId: job.workspaceId, teamBrain: job.kind === 'summary' ? null : teamBrainFor(job.root, runAgent),
-      runId: job.runId, trackSession: job.kind !== 'summary', sessionTokenLimit: runAgent.sessionTokenLimit,
+      cwd: job.cwd || job.root, workspaceId: job.workspaceId, teamBrain: job.kind === 'push' ? job.teamBrainPush : job.kind ? null : teamBrainFor(job.root),
+      runId: job.runId, trackSession: !job.kind, sessionTokenLimit: runAgent.sessionTokenLimit,
       signal: job.controller.signal,
       onProgress: (label, extra) => { if (!job.stopping) progress(job, label, extra) },
       onSpawn: pid => { job.spawned = true; job.pgid = pid; persistRegistry(job.root) },
@@ -1699,7 +1702,7 @@ async function executeJob(job) {
       ...(job.initialPrompt ? { initialPrompt: job.initialPrompt } : {}),
       appContext: { continuationSources: job.continuationSources },
     })
-      if (job.kind !== 'summary' && core.projectSettings(job.root).settings.teamBrain.memory) syncMemory(job.root).catch(e => memoryFailed(job.root, e))
+      if (!job.kind && core.projectSettings(job.root).settings.teamBrain.memory) syncMemory(job.root).catch(e => memoryFailed(job.root, e))
     }
   }
   clearTimeout(job.timer)
@@ -1766,6 +1769,20 @@ async function executeJob(job) {
       if (result.outcome !== 'success') summaryRetryAt.set(job.root, Date.now() + 30 * 60000)
       if (result.orphanState) keepOrphan(job, result.orphanState); else releaseReservation(job)
       removeJob(job)
+    }
+    return
+  }
+
+  if (job.kind === 'push') { // the PM's report goes to the chat as is: no task blocks, no hand-offs, no routing
+    try {
+      msg = await terminal(job, result)
+      if (result.outcome === 'success') pushDone(job.root, job.pushStartedAt)
+      if (job.spawned) await warning(job, paths, auditComplete)
+    } catch (e) { console.error('Không ghi được kết quả đẩy Team Brain:', e) }
+    finally {
+      if (result.orphanState) keepOrphan(job, result.orphanState); else releaseReservation(job)
+      removeJob(job)
+      win?.webContents.send('team-brain-status', job.root)
     }
     return
   }
@@ -3080,7 +3097,7 @@ function teamBrainCall(tool, args = {}, { cfg = teamBrainConfig(), timeoutMs = 2
         }
         if (m.id === 2) {
           const r = m.result || {}, text = r.content?.[0]?.text || ''
-          if (r.isError) return finish(Object.assign(new Error(text || 'Team Brain báo lỗi'), { conflict: /Project memory changed/.test(text) }))
+          if (r.isError) return finish(Object.assign(new Error(text || 'Team Brain báo lỗi'), { conflict: /Project memory changed/.test(text), toolError: true }))
           try { finish(null, tool ? r.structuredContent ?? JSON.parse(text) : r) } catch { finish(new Error('Team Brain trả kết quả không đọc được')) }
         }
       }
@@ -3092,14 +3109,115 @@ function teamBrainCall(tool, args = {}, { cfg = teamBrainConfig(), timeoutMs = 2
     send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'agent-chat', version: '1' } } })
   })
 }
-const isPm = agent => agent.name === 'pm' || /product manager|\bPM\b/.test(agent.role || '')
-// what one agent run gets (core turns it into CLI flags + a prompt note); null = nothing to add
-function teamBrainFor(root, agent) {
-  const tb = core.projectSettings(root).settings.teamBrain, cfg = teamBrainConfig(), args = teamBrainSsh(cfg)
-  const tools = [...(tb.read ? ['search_team_brain', 'get_project_context', 'read_team_brain_note'] : []),
-    ...(tb.write && isPm(agent) && (tb.member || cfg.member) ? ['capture_decision', 'submit_bug_lesson'] : [])]
-  return args && tools.length ? { command: SSH, args, tools, project: tb.project, member: tb.member || cfg.member || '' } : null
+// who this machine is on Team Brain (whoami: member, role, projects + their chat policy), kept 10 minutes
+let identity = { key: null, at: 0, value: null, pending: null }
+const identityKey = (cfg = teamBrainConfig()) => JSON.stringify([cfg.host, cfg.user, cfg.key])
+function teamBrainIdentity({ force = false } = {}) {
+  const cfg = teamBrainConfig(), key = identityKey(cfg)
+  if (!teamBrainSsh(cfg)) return Promise.resolve(null)
+  if (!force && identity.key === key && identity.value && Date.now() - identity.at < 10 * 60000) return Promise.resolve(identity.value)
+  if (identity.key === key && identity.pending) return identity.pending
+  const pending = teamBrainCall('whoami', {}, { cfg }).then(value => {
+    if (identity.pending === pending) identity = { key, at: Date.now(), value, pending: null }
+    return value
+  }, e => { if (identity.pending === pending) identity.pending = null; throw e })
+  identity = { key, at: identity.key === key ? identity.at : 0, value: identity.key === key ? identity.value : null, pending }
+  return pending
 }
+const knownIdentity = () => identity.key === identityKey() ? identity.value : null
+const collectsChat = project => knownIdentity()?.projects?.find(p => p.project === project)?.collectChat === true
+// a box "linked" to a project reports its activity and gets the push button
+const linkedProject = root => { const { project } = core.projectSettings(root).settings.teamBrain; return project && teamBrainSsh() ? project : null }
+// what one agent run gets (core turns it into CLI flags + a prompt note); null = nothing to add
+function teamBrainFor(root) {
+  const tb = core.projectSettings(root).settings.teamBrain, args = teamBrainSsh()
+  return args && tb.read ? { command: SSH, args, tools: ['search_team_brain', 'get_project_context', 'read_team_brain_note'], project: tb.project, member: '' } : null
+}
+
+// ---- activity for the project lead: app-side, no AI. Outbox in userData survives restarts and a dead VPN.
+const outboxFile = () => path.join(app.getPath('userData'), 'teambrain-outbox.json')
+let outbox = null, outboxTimer = null, outboxBusy = false, outboxFailedAt = 0
+const loadOutbox = () => outbox ??= (() => { try { const v = JSON.parse(fs.readFileSync(outboxFile(), 'utf8')); return Array.isArray(v) ? v : [] } catch { return [] } })()
+function enqueueActivity(project, events) {
+  if (!events.length) return
+  loadOutbox().push(...events.map(event => ({ project, event })))
+  if (outbox.length > 5000) outbox.splice(0, outbox.length - 5000) // ponytail: oldest dropped after days offline; spill to disk per project if that happens
+  core.atomicWrite(outboxFile(), JSON.stringify(outbox))
+  scheduleFlush(5000)
+}
+const boxLabel = root => { const name = core.projectSettings(root).settings.name || path.basename(root), chat = core.chatName(root); return `${name}${chat === '.chat' ? '' : ` (${chat})`}`.slice(0, 120) }
+async function queueActivity(root, message) {
+  const project = linkedProject(root)
+  if (!project) return
+  await teamBrainIdentity().catch(() => null) // the project's chat policy; offline → the last answer this machine got
+  const board = message.taskUpdates ? await core.taskBoardIndexed(root).catch(() => null) : null
+  enqueueActivity(project, core.activityEvents(message, { boxId: boxKey(root), box: boxLabel(root), collectChat: collectsChat(project),
+    tasks: new Map((board?.tasks || []).map(task => [task.id, task])) }))
+}
+function scheduleFlush(ms) { if (!outboxTimer) outboxTimer = setTimeout(() => { outboxTimer = null; flushActivity().catch(e => console.error(e)) }, ms) }
+async function flushActivity() {
+  if (outboxBusy || !loadOutbox().length) return
+  if (Date.now() - outboxFailedAt < 60000) return scheduleFlush(60000)
+  outboxBusy = true
+  try {
+    while (outbox.length) {
+      const project = outbox[0].project, batch = outbox.filter(item => item.project === project).slice(0, 100)
+      try { await teamBrainCall('report_activity', { project, events: batch.map(item => item.event) }, { timeoutMs: 30000 }) }
+      catch (e) { if (!e.toolError) throw e; console.error(`Team Brain từ chối ${batch.length} sự kiện của ${project}:`, e.message) } // resending won't help
+      const sent = new Set(batch)
+      outbox = outbox.filter(item => !sent.has(item))
+      core.atomicWrite(outboxFile(), JSON.stringify(outbox))
+    }
+  } catch (e) {
+    outboxFailedAt = Date.now()
+    console.error('Chưa gửi được hoạt động lên Team Brain, sẽ thử lại:', e.message)
+    scheduleFlush(60000)
+  } finally { outboxBusy = false }
+}
+
+// ---- "Đẩy lên Team Brain": the PM files decisions, bug lessons and a daily update for what happened since the last push
+const PUSH_TOOLS = ['search_team_brain', 'capture_decision', 'submit_bug_lesson', 'submit_daily_update']
+const pushStateFile = () => path.join(app.getPath('userData'), 'teambrain-push.json')
+const readPushState = () => { try { return JSON.parse(fs.readFileSync(pushStateFile(), 'utf8')) || {} } catch { return {} } }
+const boxKey = root => `${root}\0${core.chatName(root)}`
+const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString() }
+async function pushTeamBrain(root) {
+  const project = linkedProject(root)
+  if (!project) throw new Error('Box chưa gắn với dự án Team Brain (Cài đặt nhóm › Team Brain)')
+  if (jobs.some(job => job.root === root && job.kind === 'push')) throw gitError('BUSY', 'Đang đẩy lên Team Brain')
+  const me = await teamBrainIdentity()
+  if (!me?.member) throw new Error('Không xác định được bạn là ai trên Team Brain')
+  const pm = core.team(root).find(agent => String(agent.name).toLowerCase() === 'pm')
+  if (!pm) throw new Error('Nhóm chưa có PM')
+  const since = readPushState()[boxKey(root)]?.at || startOfToday(), startedAt = new Date().toISOString()
+  const initialPrompt = await core.pushPrompt(root, { since, project, member: me.member })
+  await ask(root, pm, 0, { kind: 'push', initialPrompt, pushStartedAt: startedAt,
+    teamBrainPush: { command: SSH, args: teamBrainSsh(), tools: PUSH_TOOLS, project, member: me.member } })
+  return { since }
+}
+function pushDone(root, startedAt) {
+  const state = readPushState()
+  state[boxKey(root)] = { at: startedAt, date: localDate() }
+  core.atomicWrite(pushStateFile(), JSON.stringify(state))
+  const project = linkedProject(root)
+  if (project) enqueueActivity(project, [{ id: `push-${createHash('sha256').update(`${boxKey(root)}\0${startedAt}`).digest('hex').slice(0, 32)}`,
+    type: 'push', at: new Date().toISOString(), box: boxLabel(root) }])
+  win?.webContents.send('team-brain-status', root)
+}
+// 17:30 reminder for a linked box that had a message from the user today and wasn't pushed yet
+const userActiveOn = new Map(), remindedOn = new Map()
+function remindPush(now = new Date()) {
+  if (now.getHours() * 60 + now.getMinutes() < 17 * 60 + 30) return
+  const today = localDate(now), state = readPushState()
+  for (const [key, { root, day }] of userActiveOn) {
+    if (day !== today || remindedOn.get(key) === today || state[key]?.date === today || boxKey(root) !== key || !linkedProject(root)) continue
+    remindedOn.set(key, today)
+    win?.webContents.send('team-brain-remind', root)
+    if (Notification?.isSupported?.()) new Notification({ title: 'Chưa đẩy lên Team Brain', body: `Box ${boxLabel(root)} hôm nay chưa đẩy quyết định, bài học và tóm tắt.` }).show()
+  }
+}
+setInterval(() => { try { remindPush() } catch (e) { console.error(e) } }, 60000).unref?.()
 // C: .chat/memory.md is the local copy of 10_Projects/<project>/Memory.md. base/revision = what both last agreed on.
 const memoryStateFile = () => path.join(app.getPath('userData'), 'teambrain-memory.json')
 const memoryQueues = new Map(), memoryFailedAt = new Map()
@@ -3146,26 +3264,59 @@ function memoryFailed(root, e) {
   console.error('Không đồng bộ được memory Team Brain:', e.message)
   win?.webContents.send('team-brain-error', root, `Không đồng bộ được memory Team Brain, đang dùng bản trên máy: ${e.message}`)
 }
-ipcMain.handle('teamBrainConfig', event => { validSender(event); const cfg = teamBrainConfig(); return { host: cfg.host || '', user: cfg.user || '', key: cfg.key || '', member: cfg.member || '' } })
+ipcMain.handle('teamBrainConfig', event => { validSender(event); const cfg = teamBrainConfig(); return { host: cfg.host || '', user: cfg.user || '', key: cfg.key || '' } })
 ipcMain.handle('saveTeamBrainConfig', (event, input) => {
   validSender(event)
   return apiCall(async () => {
-    const cfg = Object.fromEntries(['host', 'user', 'key', 'member'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
-    if (cfg.member && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(cfg.member)) throw new Error('Member id chỉ gồm chữ thường, số và gạch ngang')
+    const cfg = Object.fromEntries(['host', 'user', 'key'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
     if ((cfg.host || cfg.user || cfg.key) && !teamBrainSsh(cfg)) throw new Error('Host/user chỉ gồm chữ, số, . _ -; key phải là đường dẫn tuyệt đối')
     core.atomicWrite(teamBrainFile(), JSON.stringify(cfg, null, 2))
+    identity = { key: null, at: 0, value: null, pending: null }
     return cfg
   })
 })
-// "Kiểm tra": lists the tools, and reads the box's project memory when a project is given (proves the project is known)
+// "Kiểm tra": who the key is (whoami) and, given a project, its memory (proves the project is known)
 ipcMain.handle('testTeamBrain', (event, input, project) => {
   validSender(event)
   return apiCall(async () => {
     // null = the saved connection (box settings); an object = what Cài đặt chung › MCP shows, maybe not saved yet
     const cfg = input == null ? teamBrainConfig() : Object.fromEntries(['host', 'user', 'key'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
-    const listed = await teamBrainCall(null, {}, { cfg })
+    const listed = await teamBrainCall(null, {}, { cfg }), me = await teamBrainCall('whoami', {}, { cfg })
     const memory = project ? await teamBrainCall('read_project_memory', { project }, { cfg }) : null
-    return { tools: (listed.tools || []).map(t => t.name), memoryChars: memory ? memory.content.length : null }
+    return { tools: (listed.tools || []).map(t => t.name), identity: { member: me.member, role: me.role, projects: me.projects },
+      memoryChars: memory ? memory.content.length : null }
+  })
+})
+ipcMain.handle('teamBrainIdentity', (event, force) => { validSender(event); return apiCall(async () => ({ identity: await teamBrainIdentity({ force: !!force }) })) })
+// what the box's chat header shows: linked project, whether prompts are collected, the push button
+ipcMain.handle('teamBrainStatus', (event, dir) => {
+  validSender(event)
+  return apiCall(async () => {
+    const root = knownProject(dir), project = linkedProject(root)
+    if (!project) return { linked: false }
+    const me = await teamBrainIdentity().catch(() => knownIdentity())
+    return { linked: true, project, member: me?.member || null, collectChat: collectsChat(project),
+      lastPushAt: readPushState()[boxKey(root)]?.at || null, pushing: jobs.some(job => job.root === root && job.kind === 'push') }
+  })
+})
+ipcMain.handle('pushTeamBrain', (event, dir) => { validSender(event); return apiCall(() => pushTeamBrain(knownProject(dir))) })
+// the lead's project view: thin pass-throughs, the server checks the role and project for every call
+const projectArg = value => { if (typeof value !== 'string' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(value)) throw new Error('Project không hợp lệ'); return value }
+ipcMain.handle('teamBrainProjects', event => { validSender(event); return apiCall(() => teamBrainCall('list_projects', {})) })
+ipcMain.handle('teamBrainOverview', (event, project, days) => { validSender(event); return apiCall(() => teamBrainCall('project_overview', { project: projectArg(project), days: Number.isInteger(days) ? days : 7 })) })
+ipcMain.handle('teamBrainMemberActivity', (event, project, member, before) => {
+  validSender(event)
+  return apiCall(() => teamBrainCall('read_member_activity', { project: projectArg(project), member: projectArg(member), limit: 200, ...(typeof before === 'string' ? { before } : {}) }))
+})
+ipcMain.handle('teamBrainManage', (event, input) => {
+  validSender(event)
+  return apiCall(async () => {
+    const action = ['create', 'add_member', 'remove_member', 'set_policy'].includes(input?.action) ? input.action : null
+    if (!action) throw new Error('Thao tác không hợp lệ')
+    const result = await teamBrainCall('manage_project', { project: projectArg(input.project), action, ...(input.member ? { member: projectArg(input.member) } : {}),
+      ...(typeof input.collectChat === 'boolean' ? { collectChat: input.collectChat } : {}), ...(typeof input.goal === 'string' && input.goal.trim() ? { goal: input.goal.trim().slice(0, 2000) } : {}) })
+    teamBrainIdentity({ force: true }).catch(() => {}) // a policy change shows in the banners of this machine at once
+    return result
   })
 })
 

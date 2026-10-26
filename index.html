@@ -335,25 +335,6 @@
   .tb-banner b { color: var(--ink); font-weight: 500; }
   #tb-push { flex: none; white-space: nowrap; }
   .tb-banner.remind { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
-  .tb-projects { width: min(1100px, 96vw); height: min(760px, 92vh); }
-  .tb-projects .dhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .tb-projects .dhead > div { flex: 1; min-width: 160px; }
-  .tbp-admin { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 20px; border-bottom: 1px solid var(--line); font-size: 13px; }
-  .tbp-admin label, .tbp-admin .row { display: flex; align-items: center; gap: 6px; }
-  .tbp-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; padding: 14px 20px; overflow: hidden; flex: 1; min-height: 0; }
-  .tbp-col { overflow-y: auto; min-height: 0; display: grid; gap: 10px; align-content: start; }
-  .tbp-card { padding: 12px 14px; display: grid; gap: 6px; font-size: 12.5px; }
-  .tbp-card.active { border-color: var(--ink); }
-  .tbp-card h4 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
-  .tbp-card h4 small { color: var(--muted); font-weight: 400; font-size: 12px; }
-  .tbp-card .k { color: var(--muted); }
-  .tbp-card ul { margin: 0; padding-left: 18px; }
-  .tbp-card .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .tbp-event { padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; display: grid; gap: 4px; }
-  .tbp-event .k { color: var(--muted); font: 11.5px var(--mono); }
-  .tbp-event pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13px var(--sans); background: var(--hover); padding: 6px 8px; border-radius: 6px; }
-  .tbp-empty { color: var(--muted); font-size: 13px; padding: 20px 0; text-align: center; }
-  @media (max-width: 760px) { .tbp-body { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
   .task-error-banner { margin-bottom: 8px; }
   .review-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-line); border-radius: 6px; font-size: 13px; }
   .toast { position: fixed; bottom: 24px; right: 24px; max-width: min(440px, calc(100vw - 48px)); z-index: 999; display: none; padding: 8px 14px; background: var(--ink); color: var(--surface); font-size: 13px; font-weight: 500; border-radius: 8px; box-shadow: var(--pop-shadow); }
@@ -797,7 +778,6 @@
   <div id="projects"></div>
   <div class="nav-foot">
     <button id="app-settings-btn" class="box press btn" type="button" title="Cài đặt chung: CLI agent, giới thiệu"><i data-icon="gear" class="lead"></i>Cài đặt</button>
-    <button id="tb-projects-btn" class="box press icon" type="button" title="Dự án Team Brain: thành viên đang làm gì" aria-label="Dự án Team Brain" hidden><i data-icon="tasks"></i></button>
     <button id="theme-btn" class="box press icon" type="button"></button>
   </div>
 </nav>
@@ -998,7 +978,7 @@
         <div class="settings-card box">
           <div class="settings-card-hdr">
             <h3>Box này</h3>
-            <small>Gắn box với một dự án: box báo cáo hoạt động cho lead dự án và có nút "Đẩy lên Team Brain". Chỉ agent Claude và Codex tra cứu được.</small>
+            <small>Gắn box với một dự án: box báo cáo hoạt động lên Team Brain (admin xem ở tab Dự án trên dashboard) và có nút "Đẩy lên Team Brain". Chỉ agent Claude và Codex tra cứu được.</small>
           </div>
           <div class="proj-settings-row"><label for="tb-project"><b>Dự án:</b></label><input type="text" id="tb-project" class="f" list="tb-project-list" placeholder="để trống: không gắn" style="flex:1;min-width:0;"><datalist id="tb-project-list"></datalist></div>
           <small id="tb-project-note" style="color:var(--muted)"></small>
@@ -1158,24 +1138,6 @@
       </section>
       <div id="app-settings-empty" class="settings-empty" hidden>Không có cài đặt nào khớp</div>
     </div>
-  </div>
-</dialog>
-<dialog id="tb-projects" class="box app-settings tb-projects" aria-labelledby="tbp-title">
-  <div class="dhead">
-    <div><h2 id="tbp-title">Dự án Team Brain</h2><small id="tbp-sub"></small></div>
-    <select id="tbp-project" class="f" aria-label="Dự án"></select>
-    <select id="tbp-days" class="f" aria-label="Khoảng thời gian"><option value="1">Hôm nay</option><option value="7" selected>7 ngày</option><option value="30">30 ngày</option></select>
-    <button id="tbp-refresh" class="box press btn sm" type="button">Làm mới</button>
-    <button id="tbp-close" class="box press btn sm" type="button">Đóng</button>
-  </div>
-  <div id="tbp-admin" class="tbp-admin" hidden>
-    <label><input type="checkbox" id="tbp-collect"> Thu thập tin nhắn của thành viên gửi cho AI</label>
-    <span class="row"><select id="tbp-add-member" class="f" aria-label="Thêm thành viên"></select><button id="tbp-add" class="box press btn sm" type="button">Thêm vào dự án</button></span>
-    <span class="row"><input id="tbp-new" class="f" placeholder="tên dự án mới" aria-label="Tên dự án mới" spellcheck="false"><button id="tbp-create" class="box press btn sm" type="button">Tạo dự án</button></span>
-  </div>
-  <div class="tbp-body">
-    <div id="tbp-members" class="tbp-col"></div>
-    <div id="tbp-detail" class="tbp-col"><div class="tbp-empty">Chọn một thành viên để xem hoạt động.</div></div>
   </div>
 </dialog>
 <dialog id="timeline" class="box timeline-dialog" aria-labelledby="timeline-title">

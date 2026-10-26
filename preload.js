@@ -63,10 +63,6 @@ if (process.isMainFrame !== false) {
     teamBrainIdentity: force => ipcRenderer.invoke('teamBrainIdentity', force),
     teamBrainStatus: dir => ipcRenderer.invoke('teamBrainStatus', dir),
     pushTeamBrain: dir => ipcRenderer.invoke('pushTeamBrain', dir),
-    teamBrainProjects: () => ipcRenderer.invoke('teamBrainProjects'),
-    teamBrainOverview: (project, days) => ipcRenderer.invoke('teamBrainOverview', project, days),
-    teamBrainMemberActivity: (project, member, before) => ipcRenderer.invoke('teamBrainMemberActivity', project, member, before),
-    teamBrainManage: input => ipcRenderer.invoke('teamBrainManage', input),
     on: (channel, fn) => {
       const handler = (_, ...args) => fn(...args)
       ipcRenderer.on(channel, handler)

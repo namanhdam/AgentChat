@@ -199,11 +199,10 @@ function codexPermissionArgs(agent) {
 }
 
 // tb = { command, args, tools, project, member } from main (null = off). Only the listed tools reach the agent:
-// write tools only in the PM's "Đẩy lên Team Brain" run; memory, identity, activity and project tools are the app's own.
+// write tools only in the PM's "Đẩy lên Team Brain" run; memory, identity and activity tools are the app's own.
 // ponytail: Claude needs every other server tool named in --disallowedTools; a new server tool must be added here
 const TEAM_BRAIN_TOOLS = ['search_team_brain', 'get_project_context', 'read_team_brain_note', 'capture_decision', 'submit_bug_lesson',
-  'submit_daily_update', 'read_project_memory', 'write_project_memory', 'whoami', 'report_activity', 'project_overview',
-  'read_member_activity', 'list_projects', 'manage_project']
+  'submit_daily_update', 'read_project_memory', 'write_project_memory', 'whoami', 'report_activity']
 const mcpTool = name => `mcp__teambrain__${name}`
 const teamBrainClaudeArgs = tb => tb ? ['--mcp-config', JSON.stringify({ mcpServers: { teambrain: { command: tb.command, args: tb.args } } }),
   '--allowedTools', ...tb.tools.map(mcpTool), '--disallowedTools', ...TEAM_BRAIN_TOOLS.filter(t => !tb.tools.includes(t)).map(mcpTool)] : []

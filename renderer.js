@@ -934,7 +934,7 @@ $('#gear').onclick = async () => {
     $('#tbx-identity').textContent = me ? `${me.member} · ${me.role}` : `không hỏi được${res?.error ? `: ${res.error.message}` : ''}`
     $('#tb-project-list').replaceChildren(...(me?.projects || []).map(p => new Option(p.project)))
     const note = () => { const p = me?.projects?.find(x => x.project === $('#tb-project').value.trim())
-      $('#tb-project-note').textContent = !p ? '' : p.collectChat ? 'Dự án này thu thập tin nhắn bạn gửi cho AI (lead dự án xem được).' : 'Box báo cáo hoạt động (model, token, task, lỗi) cho lead dự án.' }
+      $('#tb-project-note').textContent = !p ? '' : p.collectChat ? 'Dự án này thu thập tin nhắn bạn gửi cho AI (admin Team Brain xem được trên dashboard).' : 'Box báo cáo hoạt động (model, token, task, lỗi) lên Team Brain.' }
     $('#tb-project').oninput = note; note()
   }).catch(() => {})
   $('#tb-read').checked = !!tb.read; $('#tb-memory').checked = !!tb.memory
@@ -4881,7 +4881,7 @@ async function renderTeamBrain() {
 $('#tb-save').onclick = async () => {
   const res = await api.saveTeamBrainConfig(tbFields())
   $('#tb-msg').textContent = res.ok ? 'Đã lưu.' : `Lỗi: ${res.error.message}`
-  if (res.ok) { refreshIdentity(true); refreshTeamBrainBanner() }
+  if (res.ok) refreshTeamBrainBanner()
 }
 $('#tb-test').onclick = () => testTeamBrain(tbFields(), null, '#tb-msg')
 
@@ -4894,7 +4894,7 @@ async function refreshTeamBrainBanner(remind = false) {
   const s = res?.ok && res.linked ? res : null
   $('#tb-banner').hidden = !s
   if (!s) return
-  $('#tb-banner-text').replaceChildren('Team Brain · dự án ', el('b', '', s.project), ' · box báo cáo hoạt động cho lead',
+  $('#tb-banner-text').replaceChildren('Team Brain · dự án ', el('b', '', s.project), ' · box báo cáo hoạt động lên Team Brain',
     s.collectChat ? ' · tin nhắn bạn gửi cho AI cũng được gửi' : '', s.lastPushAt ? ` · đẩy lần cuối ${when(s.lastPushAt)}` : ' · chưa đẩy lần nào')
   $('#tb-push').disabled = s.pushing
   $('#tb-push').textContent = s.pushing ? 'PM đang tổng hợp…' : 'Đẩy lên Team Brain'
@@ -4910,122 +4910,6 @@ $('#tb-push').onclick = async () => {
 api.on('team-brain-status', d => { if (d === dir) refreshTeamBrainBanner() })
 api.on('team-brain-remind', d => { if (d === dir) refreshTeamBrainBanner(true) })
 
-// ---- Dự án (lead/admin): who on the project is doing what, from what their Agent Chat reported
-let tbIdentity = null
-async function refreshIdentity(force = false) {
-  const res = await api.teamBrainIdentity(force).catch(() => null)
-  tbIdentity = res?.ok ? res.identity : null
-  $('#tb-projects-btn').hidden = !['lead', 'admin'].includes(tbIdentity?.role)
-}
-const tbp = { project: null, member: null, events: [], overview: null, list: null }
-const EVENT_LABEL = { run: 'Lượt agent', task: 'Task', incident: 'Sự cố', prompt: 'Tin nhắn', push: 'Đẩy lên Team Brain' }
-const tally = obj => Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ×${n}`).join(', ') || '—'
-async function openProjectsView() {
-  await refreshIdentity(true)
-  const res = await api.teamBrainProjects()
-  if (!res.ok) return showToast(res.error.message)
-  tbp.list = res
-  const select = $('#tbp-project'), keep = tbp.project
-  select.replaceChildren(...res.projects.map(p => new Option(p.project, p.project)))
-  tbp.project = res.projects.some(p => p.project === keep) ? keep : res.projects[0]?.project || null
-  select.value = tbp.project || ''
-  if (!$('#tb-projects').open) $('#tb-projects').showModal()
-  await loadOverview()
-}
-async function loadOverview() {
-  const project = tbp.project, isAdmin = tbIdentity?.role === 'admin', info = tbp.list?.projects.find(p => p.project === project)
-  $('#tbp-admin').hidden = !isAdmin
-  $('#tbp-sub').textContent = project ? `${info?.collectChat ? 'Có thu thập tin nhắn' : 'Không thu thập tin nhắn'} · cập nhật khi mở hoặc bấm Làm mới` : 'Chưa có dự án nào'
-  if (isAdmin) {
-    $('#tbp-collect').checked = !!info?.collectChat
-    const inProject = new Set(info?.members || [])
-    $('#tbp-add-member').replaceChildren(...tbp.list.allMembers.filter(m => !inProject.has(m.member)).map(m => new Option(`${m.member} (${m.role})`, m.member)))
-  }
-  if (!project) { $('#tbp-members').replaceChildren(el('div', 'tbp-empty', 'Chưa có dự án.')); return }
-  $('#tbp-members').replaceChildren(el('div', 'tbp-empty', 'Đang tải…'))
-  const res = await api.teamBrainOverview(project, Number($('#tbp-days').value))
-  if (project !== tbp.project) return
-  if (!res.ok) { $('#tbp-members').replaceChildren(el('div', 'tbp-empty', res.error.message)); return }
-  tbp.overview = res
-  $('#tbp-members').replaceChildren(...res.members.length ? res.members.map(memberCard) : [el('div', 'tbp-empty', 'Chưa có thành viên hay hoạt động nào.')])
-}
-function memberCard(m) {
-  const card = el('div', `tbp-card box${tbp.member === m.member ? ' active' : ''}`), line = (k, v) => { const r = el('div'); r.append(el('span', 'k', `${k}: `), v); return r }
-  const head = el('h4', '', m.member)
-  head.append(el('small', '', m.lastActiveAt ? `hoạt động ${when(m.lastActiveAt)}` : 'chưa có hoạt động'))
-  card.append(head,
-    line('Hôm nay', `${m.today.runs} lượt agent · ${m.today.prompts} tin nhắn · ${short(m.today.inputTokens)} token vào / ${short(m.today.outputTokens)} ra`),
-    line(`${tbp.overview.days} ngày`, `${m.window.runs} lượt · ${m.window.prompts} tin nhắn · ${short(m.window.inputTokens)} / ${short(m.window.outputTokens)} token · ${m.window.errors} lượt lỗi`),
-    line('Model', tally(m.models)), line('Effort', tally(m.efforts)), line('Agent', tally(m.agents)),
-    line('Bug', `${m.bugs.bugTasks} task bug · ${m.bugs.checkFailures} lần check đỏ khi gộp · ${m.bugs.bugLessons} bài học`),
-    line('Quyết định đã gửi', String(m.decisions)),
-    line('Đẩy lần cuối', m.lastPushAt ? when(m.lastPushAt) : 'chưa'), line('Box', m.boxes.join(', ') || '—'))
-  if (m.openTasks.length) {
-    const ul = el('ul')
-    for (const t of m.openTasks.slice(0, 8)) ul.append(el('li', '', `${t.taskId} ${t.title || ''} · ${t.status}${t.assignee ? ` · @${t.assignee}` : ''}`))
-    card.append(el('div', 'k', 'Task đang mở'), ul)
-  }
-  if (m.incidents.length) {
-    const ul = el('ul')
-    for (const i of m.incidents.slice(0, 4)) ul.append(el('li', '', `${when(i.at)} · ${i.kind}${i.agent ? ` · @${i.agent}` : ''}${i.detail ? ` · ${i.detail.slice(0, 140)}` : ''}`))
-    card.append(el('div', 'k', 'Vướng mắc gần đây'), ul)
-  }
-  const actions = el('div', 'row'), view = el('button', 'box press btn sm', 'Xem hoạt động')
-  view.type = 'button'; view.onclick = () => loadMember(m.member)
-  actions.append(view)
-  if (tbIdentity?.role === 'admin' && m.listed) {
-    const remove = el('button', 'box press btn sm', 'Bỏ khỏi dự án')
-    remove.type = 'button'; remove.onclick = () => manageProject({ action: 'remove_member', member: m.member })
-    actions.append(remove)
-  }
-  card.append(actions)
-  return card
-}
-async function loadMember(member, more = false) {
-  const project = tbp.project
-  if (!more) { tbp.member = member; tbp.events = []; $('#tbp-detail').replaceChildren(el('div', 'tbp-empty', 'Đang tải…')) }
-  for (const card of $('#tbp-members').children) card.classList.toggle('active', card.querySelector('h4')?.firstChild?.textContent === member)
-  const res = await api.teamBrainMemberActivity(project, member, more ? tbp.events.at(-1)?.at : undefined)
-  if (project !== tbp.project || member !== tbp.member) return
-  if (!res.ok) { $('#tbp-detail').replaceChildren(el('div', 'tbp-empty', res.error.message)); return }
-  tbp.events.push(...res.events)
-  const items = tbp.events.map(e => {
-    const row = el('div', 'tbp-event')
-    row.append(el('div', 'k', `${when(e.at)} · ${e.box}${e.agent ? ` · @${e.agent}` : ''} · ${EVENT_LABEL[e.type] || e.type}`))
-    if (e.type === 'prompt') row.append(e.text ? el('pre', '', e.text) : el('div', 'k', '(dự án không thu thập nội dung tin nhắn)'))
-    if (e.type === 'run') row.append(el('div', '', `${e.cli || ''} ${e.model || ''}${e.effort ? ` · effort ${e.effort}` : ''} · ${short(e.inputTokens || 0)} / ${short(e.outputTokens || 0)} token · ${Math.round((e.durationMs || 0) / 1000)}s · ${e.outcome}${e.detail ? ` · ${e.detail}` : ''}`))
-    if (e.type === 'task') row.append(el('div', '', `${e.taskId} ${e.title || ''} → ${e.status}${e.assignee ? ` · @${e.assignee}` : ''}`))
-    if (e.type === 'incident') row.append(el('div', '', `${e.kind}${e.detail ? ` · ${e.detail}` : ''}`))
-    return row
-  })
-  const head = el('h4', '', `Hoạt động của ${member}`)
-  $('#tbp-detail').replaceChildren(head, ...items.length ? items : [el('div', 'tbp-empty', 'Chưa có hoạt động.')])
-  if (res.events.length === 200) {
-    const moreBtn = el('button', 'box press btn sm', 'Tải thêm')
-    moreBtn.type = 'button'; moreBtn.onclick = () => loadMember(member, true)
-    $('#tbp-detail').append(moreBtn)
-  }
-}
-async function manageProject(input) {
-  const res = await api.teamBrainManage({ project: tbp.project, ...input })
-  if (!res.ok) return showToast(res.error.message)
-  if (input.action === 'create') tbp.project = input.project
-  await openProjectsView()
-}
-$('#tb-projects-btn').onclick = () => openProjectsView()
-$('#tbp-close').onclick = () => $('#tb-projects').close()
-$('#tbp-refresh').onclick = () => openProjectsView()
-$('#tbp-project').onchange = e => { tbp.project = e.target.value; tbp.member = null; $('#tbp-detail').replaceChildren(el('div', 'tbp-empty', 'Chọn một thành viên để xem hoạt động.')); loadOverview() }
-$('#tbp-days').onchange = () => loadOverview()
-$('#tbp-collect').onchange = e => manageProject({ action: 'set_policy', collectChat: e.target.checked })
-$('#tbp-add').onclick = () => $('#tbp-add-member').value && manageProject({ action: 'add_member', member: $('#tbp-add-member').value })
-$('#tbp-create').onclick = () => {
-  const name = $('#tbp-new').value.trim()
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return showToast('Tên dự án chỉ gồm chữ thường, số và gạch ngang')
-  $('#tbp-new').value = ''
-  manageProject({ action: 'create', project: name })
-}
-refreshIdentity().catch(() => {})
 
 // Cài đặt chung: sections in a sidebar; the search narrows the sections and the rows inside them (accents optional)
 let appPane = 'font'

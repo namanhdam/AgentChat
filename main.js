@@ -3300,25 +3300,6 @@ ipcMain.handle('teamBrainStatus', (event, dir) => {
   })
 })
 ipcMain.handle('pushTeamBrain', (event, dir) => { validSender(event); return apiCall(() => pushTeamBrain(knownProject(dir))) })
-// the lead's project view: thin pass-throughs, the server checks the role and project for every call
-const projectArg = value => { if (typeof value !== 'string' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(value)) throw new Error('Project không hợp lệ'); return value }
-ipcMain.handle('teamBrainProjects', event => { validSender(event); return apiCall(() => teamBrainCall('list_projects', {})) })
-ipcMain.handle('teamBrainOverview', (event, project, days) => { validSender(event); return apiCall(() => teamBrainCall('project_overview', { project: projectArg(project), days: Number.isInteger(days) ? days : 7 })) })
-ipcMain.handle('teamBrainMemberActivity', (event, project, member, before) => {
-  validSender(event)
-  return apiCall(() => teamBrainCall('read_member_activity', { project: projectArg(project), member: projectArg(member), limit: 200, ...(typeof before === 'string' ? { before } : {}) }))
-})
-ipcMain.handle('teamBrainManage', (event, input) => {
-  validSender(event)
-  return apiCall(async () => {
-    const action = ['create', 'add_member', 'remove_member', 'set_policy'].includes(input?.action) ? input.action : null
-    if (!action) throw new Error('Thao tác không hợp lệ')
-    const result = await teamBrainCall('manage_project', { project: projectArg(input.project), action, ...(input.member ? { member: projectArg(input.member) } : {}),
-      ...(typeof input.collectChat === 'boolean' ? { collectChat: input.collectChat } : {}), ...(typeof input.goal === 'string' && input.goal.trim() ? { goal: input.goal.trim().slice(0, 2000) } : {}) })
-    teamBrainIdentity({ force: true }).catch(() => {}) // a policy change shows in the banners of this machine at once
-    return result
-  })
-})
 
 const cliPathsFile = () => path.join(app.getPath('userData'), 'cli-paths.json')
 function savedCliPaths() {

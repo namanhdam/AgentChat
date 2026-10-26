@@ -885,6 +885,10 @@
           <span class="settings-nav-icon"><i data-icon="gauge"></i></span>
           <span class="settings-nav-label">Giới hạn &amp; Chi phí</span>
         </button>
+        <button type="button" id="tab-teambrain" class="settings-nav-item" data-tab="teambrain">
+          <span class="settings-nav-icon"><i data-icon="plug"></i></span>
+          <span class="settings-nav-label">Team Brain</span>
+        </button>
       </div>
 
       <div class="settings-nav-section">
@@ -952,6 +956,31 @@
               <small style="color:var(--muted)">(để trống: không giới hạn)</small>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div id="pane-teambrain" class="settings-pane" hidden>
+        <div class="settings-card box">
+          <div class="settings-card-hdr">
+            <h3>Kết nối Team Brain</h3>
+            <small>MCP trên máy chủ của team, qua SSH. Dùng chung cho mọi box trên máy này.</small>
+          </div>
+          <div class="proj-settings-row"><label for="tb-host"><b>Máy chủ:</b></label><input type="text" id="tb-host" class="f" placeholder="may-chu.local" style="flex:1;min-width:0;"></div>
+          <div class="proj-settings-row"><label for="tb-user"><b>User SSH:</b></label><input type="text" id="tb-user" class="f" placeholder="ten-user" style="flex:1;min-width:0;"></div>
+          <div class="proj-settings-row"><label for="tb-key"><b>SSH key:</b></label><input type="text" id="tb-key" class="f" placeholder="/Users/ban/.ssh/teambrain" style="flex:1;min-width:0;"></div>
+          <div class="proj-settings-row"><label for="tb-member"><b>Member id:</b></label><input type="text" id="tb-member" class="f" placeholder="trùng với key, cần cho việc ghi" style="flex:1;min-width:0;"></div>
+          <div class="proj-settings-row"><small id="tb-msg" style="color:var(--muted);flex:1;"></small><button type="button" id="tb-test" class="press">Kiểm tra</button></div>
+        </div>
+        <div class="settings-card box">
+          <div class="settings-card-hdr">
+            <h3>Box này</h3>
+            <small>Chỉ agent Claude và Codex dùng được Team Brain.</small>
+          </div>
+          <div class="proj-settings-row"><label for="tb-project"><b>Project:</b></label><input type="text" id="tb-project" class="f" placeholder="tên thư mục trong 10_Projects" style="flex:1;min-width:0;"></div>
+          <div class="proj-settings-row"><label><input type="checkbox" id="tb-read"> Agent tra cứu quyết định, bài học, kiến thức của team</label></div>
+          <div class="proj-settings-row"><label><input type="checkbox" id="tb-write"> PM gửi quyết định / bài học lên Team Brain khi đóng task</label></div>
+          <div class="proj-settings-row"><label><input type="checkbox" id="tb-memory"> Dùng memory của project trên Team Brain thay cho memory.md</label></div>
+          <small id="tb-memory-note" style="color:var(--muted)">Chỉ chọn được khi box chưa có tin nhắn.</small>
         </div>
       </div>
 

@@ -854,6 +854,31 @@ async function sprint11CoreChecks() {
 }
 
 // ---- Sprint 12 S1-S3: progress tracking, eventId deduplication, selective continuation, and validTaskSpec ----
+function teamBrainCoreChecks() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-tb-')); core.init(d)
+  const tbOf = input => core.normalizeProjectSettings({ teamBrain: input }).teamBrain
+  assert.deepStrictEqual(tbOf(undefined), { project: '', read: false, write: false, memory: false })
+  assert.deepStrictEqual(tbOf({ project: ' demo ', read: true }), { project: 'demo', read: true, write: false, memory: false })
+  for (const bad of [{ read: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, []])
+    assert.throws(() => tbOf(bad), /Team Brain/, JSON.stringify(bad))
+  const tb = { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'], tools: ['search_team_brain'], project: 'demo', member: 'bot' }
+  const agent = { permissions: { mode: 'edit', allowTools: [] }, allowedCommands: [], teamBrain: tb }
+  const claude = core.CLI.claude.args('hi', null, agent), mcp = JSON.parse(claude[claude.indexOf('--mcp-config') + 1])
+  assert.deepStrictEqual(mcp, { mcpServers: { teambrain: { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'] } } })
+  assert.strictEqual(claude[1], 'hi', 'prompt stays right after -p')
+  const denied = claude.slice(claude.lastIndexOf('--disallowedTools') + 1)
+  assert.ok(denied.includes('mcp__teambrain__write_project_memory') && denied.includes('mcp__teambrain__capture_decision') && !denied.includes('mcp__teambrain__search_team_brain'))
+  assert.ok(claude.includes('mcp__teambrain__search_team_brain'))
+  const codex = core.CLI.codex.args('hi', null, agent)
+  assert.ok(codex.includes('mcp_servers.teambrain.enabled_tools=["search_team_brain"]') && codex.at(-1) === 'hi')
+  assert.ok(!core.CLI.claude.args('hi', null, { ...agent, teamBrain: null }).includes('--mcp-config'))
+  // memory merge: deletions on either side win, additions on either side are kept
+  assert.strictEqual(core.mergeMemory('# M\n- a\n', '# M\n- a\n- l\n', '# M\n- a\n- r\n'), '# M\n- a\n- r\n\n- l')
+  assert.strictEqual(core.mergeMemory('# M\n- a\n- b\n', '# M\n- b\n', '# M\n- a\n- b\n- r\n'), '# M\n- b\n- r\n')
+  assert.strictEqual(core.mergeMemory('# M\n- a\n', '# M\n- a\n', '# M\n'), '# M\n')
+  console.log('ok (team brain core)')
+}
+
 async function sprint12CoreChecks() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-s12-')); core.init(d)
 
@@ -1038,14 +1063,14 @@ async function rendererChecks() {
   const context = vm.createContext({ $, el, structuredClone, dir: '/box', openSeq: 1, openingDir: null, notices, document: { activeElement: null },
     team: [{ name: 'dev', cli: 'codex', avatar: { gender: 'male', color: '#abc' } }], currentTeamRevision: 'team-r1',
     currentSettings: { worktreesEnabled: true }, currentSettingsRevision: null,
-    worktreeState: { enabled: true, agents: [{ name: 'dev', workspaceId: 'workspace' }] }, currentPopoverAgent: null,
+    worktreeState: { enabled: true, agents: [{ name: 'dev', workspaceId: 'workspace' }] }, currentPopoverAgent: null, currentTotals: null,
     AVATAR_PALETTE: ['#abc'], PALETTE_NAMES: {}, paintAvatar: node => node, avatar: () => el('svg'), icon: () => el('span'),
     warnBanner: text => el('div', 'task-error-banner', text),
     Option: function (label, value, defaultSelected, selected) { return { label, value, selected } },
     showToast: message => notices.push(message),
     api: { sessions: async () => ({ dev: session }), accounts: async () => ['codex'],
       models: async () => ({ models: [] }), cliSessions: async () => [],
-      projectSettings: async () => ({ ok: false }), worktreeState: async () => ({ ok: false }),
+      projectSettings: async () => ({ ok: false }), teamBrainConfig: async () => ({}), saveTeamBrainConfig: async () => ({ ok: true }), worktreeState: async () => ({ ok: false }),
       retryMerge: async () => ({ ok: false, error: { code: 'BUSY', message: 'merge busy' } }),
       requestMergeRepair: async () => ({ ok: false, error: { code: 'INVALID_ARGUMENT', message: 'repair rejected' } }),
       stopMerge: async () => ({ ok: false, error: { code: 'BUSY', message: 'stop busy' } }) } })
@@ -2359,6 +2384,22 @@ function mainChecks() {
 
 async function mainHarness() {
   const Module = require('module'), { execFileSync } = require('child_process')
+  { // fake Team Brain MCP server: main spawns it in place of ssh (argv ignored); state in FAKE_TB_STATE
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-tb-')), bin = path.join(dir, 'fake-ssh')
+    fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require('fs'), f = process.env.FAKE_TB_STATE, out = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+let buf = ''
+process.stdin.setEncoding('utf8').on('data', d => { buf += d; for (let i; (i = buf.indexOf('\\n')) >= 0;) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1)
+  if (m.method === 'initialize') out(m.id, { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } })
+  if (m.method === 'tools/list') out(m.id, { tools: [{ name: 'read_project_memory' }, { name: 'write_project_memory' }] })
+  if (m.method !== 'tools/call') continue
+  const s = JSON.parse(fs.readFileSync(f, 'utf8')), a = m.params.arguments
+  if (m.params.name === 'read_project_memory') out(m.id, { structuredContent: { content: s.content, revision: s.revision } })
+  else if (a.expectedRevision !== s.revision) out(m.id, { isError: true, content: [{ type: 'text', text: 'Project memory changed (current revision ' + s.revision + ')' }] })
+  else { Object.assign(s, { content: a.content, revision: 'r' + ++s.n, writes: s.writes + 1 }); fs.writeFileSync(f, JSON.stringify(s)); out(m.id, { structuredContent: { ok: true, revision: s.revision } }) } } })
+`, { mode: 0o755 })
+    process.env.AGENT_CHAT_TEAM_BRAIN_SSH = bin; process.env.FAKE_TB_STATE = path.join(dir, 'remote.json')
+  }
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-ud-')), handlers = {}, sent = []
   let dialogs = 0, dialogAnswer = 0, pickPath = null, onDialog = null
   const openedPaths = [], mainFrame = { id: 1 }
@@ -2428,7 +2469,7 @@ async function mainHarness() {
   const loadMain = () => {
     const file = require.resolve('./main'), m = new Module(file, module)
     m.filename = file; m.paths = module.paths; require.cache[file] = m
-    m._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports = { newChain, ask, jobs, orphans, activeChains, recordChainTurn, route, getChainView, saveStopRecord, sourceRef, withGitLock, mergeWorkers, prepareWorkspace, startWorkspace, commitWorkspace, processMerge };', file)
+    m._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports = { newChain, ask, jobs, orphans, activeChains, recordChainTurn, route, getChainView, saveStopRecord, sourceRef, withGitLock, mergeWorkers, prepareWorkspace, startWorkspace, commitWorkspace, processMerge, syncMemory, teamBrainFor };', file)
     return m.exports
   }
 
@@ -3783,6 +3824,40 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     dialogAnswer = 0
     console.log('ok (T58 source dedupe, retry race, guarded recovery & preserved history)')
   }
+  if (process.platform !== 'win32') { // Team Brain C: memory.md ⇄ project memory, through a fake MCP server standing in for ssh
+    const tbRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tb-'))), mem = () => fs.readFileSync(path.join(tbRoot, '.chat/memory.md'), 'utf8')
+    const remote = () => JSON.parse(fs.readFileSync(process.env.FAKE_TB_STATE, 'utf8'))
+    const setRemote = s => fs.writeFileSync(process.env.FAKE_TB_STATE, JSON.stringify(s))
+    setRemote({ content: '# Remote\n- r1\n', revision: 'r0', n: 0, writes: 0 })
+    assert.strictEqual((await call('saveTeamBrainConfig', { host: '-oProxyCommand=x', user: 'u', key: '/k' })).ok, false)
+    assert.ok((await call('saveTeamBrainConfig', { host: 'mini.local', user: 'u', key: '/k', member: 'bot' })).ok)
+    assert.deepStrictEqual(await call('testTeamBrain', { host: 'mini.local', user: 'u', key: '/k' }, 'demo'),
+      { ok: true, tools: ['read_project_memory', 'write_project_memory'], memoryChars: 14 })
+    pickPath = tbRoot; assert.deepStrictEqual(await call('pick'), { dir: tbRoot, chat: '.chat' })
+    core.trustConfig(tbRoot, core.configTrust(tbRoot).texts)
+    let cfg = await call('projectSettings', tbRoot)
+    const tbSave = teamBrain => call('saveProjectSettings', tbRoot, { expectedRevision: cfg.revision, settings: { ...cfg.settings, teamBrain } })
+    assert.ok((await tbSave({ project: 'demo', read: true, write: false, memory: true })).ok)
+    await internals.syncMemory(tbRoot)
+    assert.deepStrictEqual([mem(), remote().writes], ['# Remote\n- r1\n', 0], 'a new box takes the project memory as is')
+    fs.appendFileSync(path.join(tbRoot, '.chat/memory.md'), '- l1\n'); setRemote({ ...remote(), content: '# Remote\n- r1\n- r2\n', revision: 'rX' })
+    await internals.syncMemory(tbRoot)
+    assert.ok(mem().includes('- l1') && mem().includes('- r2') && remote().content === mem(), 'both sides keep their new lines')
+    fs.writeFileSync(path.join(tbRoot, '.chat/memory.md'), mem().replace('- r1\n', ''))
+    await internals.syncMemory(tbRoot)
+    assert.ok(!remote().content.includes('- r1') && remote().content === mem(), 'a pruned line is pruned on Team Brain too')
+    assert.strictEqual(internals.teamBrainFor(tbRoot, { name: 'pm' }).tools.join(), 'search_team_brain,get_project_context,read_team_brain_note')
+    cfg = await call('projectSettings', tbRoot)
+    assert.ok((await tbSave({ project: 'demo', read: false, write: true, memory: true })).ok)
+    assert.ok(internals.teamBrainFor(tbRoot, { name: 'pm', role: 'x' }).tools.includes('capture_decision'))
+    assert.strictEqual(internals.teamBrainFor(tbRoot, { name: 'dev', role: 'Developer' }), null, 'write tools are the PM\'s only')
+    await core.appendLogIndexed(tbRoot, { from: 'user', text: 'chào', at: new Date().toISOString() })
+    cfg = await call('projectSettings', tbRoot)
+    assert.match((await tbSave({ project: 'demo', read: true, write: true, memory: false })).error.message, /chưa có tin nhắn/)
+    assert.match((await tbSave({ project: 'other', read: true, write: true, memory: true })).error.message, /chưa có tin nhắn/)
+    assert.ok((await tbSave({ project: 'demo', read: true, write: true, memory: true })).ok, 'A/B still toggle on a busy box')
+    console.log('ok (team brain A/B/C settings & memory sync)')
+  }
   console.log('ok (main harness end)') // mainChecks requires this line: a hung await empties the event loop and exits 0 silently
 }
 // Cài đặt › CLI Agent: a scan lists each real file once, PATH first and executables only; a check reads the version and
@@ -3849,7 +3924,7 @@ function appSettingsChecks() {
   console.log('ok (app settings search)')
 }
 
-logChecks().then(needsChecks).then(timelineChecks).then(taskChecks).then(auditChecks).then(viewerChecks).then(runChecks).then(cliPathChecks).then(appSettingsChecks).then(sprint7Checks).then(sprint8Checks).then(sprint9Checks).then(sprint11CoreChecks).then(sprint12CoreChecks).then(sprint6Checks).then(rendererChecks).then(rendererFileChecks).then(rendererS9Checks).then(rendererS10Checks).then(rendererS11Checks).then(rendererT56Checks).then(rendererS12Checks).then(rendererT52Checks).then(mainChecks).then(() => console.log('ok'), e => { console.error(e); process.exit(1) })
+logChecks().then(needsChecks).then(timelineChecks).then(taskChecks).then(auditChecks).then(viewerChecks).then(runChecks).then(cliPathChecks).then(appSettingsChecks).then(sprint7Checks).then(sprint8Checks).then(sprint9Checks).then(sprint11CoreChecks).then(sprint12CoreChecks).then(teamBrainCoreChecks).then(sprint6Checks).then(rendererChecks).then(rendererFileChecks).then(rendererS9Checks).then(rendererS10Checks).then(rendererS11Checks).then(rendererT56Checks).then(rendererS12Checks).then(rendererT52Checks).then(mainChecks).then(() => console.log('ok'), e => { console.error(e); process.exit(1) })
 
 // PM creates a task and moves it in the same turn (no revision yet): "" is accepted only for PM on a todo task
 {

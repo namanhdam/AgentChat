@@ -1,5 +1,5 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, screen, protocol, session } = require('electron')
-const { execFileSync, execFile } = require('child_process')
+const { execFileSync, execFile, spawn } = require('child_process')
 const { randomUUID, createHash, randomBytes } = require('crypto')
 const { promisify } = require('util')
 const fs = require('fs'), path = require('path')
@@ -1686,8 +1686,10 @@ async function executeJob(job) {
       ? { ...job.agent, sessionTokenLimit: latest.sessionTokenLimit, sessionConfigError: latest.sessionConfigError } : job.agent
     if (job.kind !== 'summary' && (runAgent.sessionConfigError || runAgent.permissionConfigError)) result = { outcome: 'error',
       text: runAgent.sessionConfigError || runAgent.permissionConfigError, usage: zeroUsage() }
-    else result = await core.run(job.root, runAgent, {
-      cwd: job.cwd || job.root, workspaceId: job.workspaceId,
+    else {
+      if (job.kind !== 'summary') await pullMemoryBeforeRun(job.root)
+      result = await core.run(job.root, runAgent, {
+      cwd: job.cwd || job.root, workspaceId: job.workspaceId, teamBrain: job.kind === 'summary' ? null : teamBrainFor(job.root, runAgent),
       runId: job.runId, trackSession: job.kind !== 'summary', sessionTokenLimit: runAgent.sessionTokenLimit,
       signal: job.controller.signal,
       onProgress: (label, extra) => { if (!job.stopping) progress(job, label, extra) },
@@ -1697,6 +1699,8 @@ async function executeJob(job) {
       ...(job.initialPrompt ? { initialPrompt: job.initialPrompt } : {}),
       appContext: { continuationSources: job.continuationSources },
     })
+      if (job.kind !== 'summary' && core.projectSettings(job.root).settings.teamBrain.memory) syncMemory(job.root).catch(e => memoryFailed(job.root, e))
+    }
   }
   clearTimeout(job.timer)
   if (job.spawned && !result.orphanState) {
@@ -2468,6 +2472,9 @@ ipcMain.handle('saveProjectSettings', (event, dir, request) => {
     if (!request || typeof request !== 'object') throw Object.assign(new Error('Yêu cầu cấu hình không hợp lệ'), { code: 'INVALID_ARGUMENT' })
     const current = core.projectSettings(root), nextSettings = core.normalizeProjectSettings(request.settings)
     if (request.expectedRevision !== current.revision) throw gitError('CONFLICT', 'Cấu hình đã thay đổi, hãy tải lại')
+    const tbNow = current.settings.teamBrain, tbNext = nextSettings.teamBrain
+    if ((tbNow.memory !== tbNext.memory || (tbNext.memory && tbNow.project !== tbNext.project)) && (await core.getLogIndex(root)).records.length)
+      throw gitError('INVALID_ARGUMENT', 'Memory Team Brain chỉ bật/tắt được khi box chưa có tin nhắn. Hãy tạo box mới.')
     const togglesWorktrees = nextSettings.worktreesEnabled !== current.settings.worktreesEnabled
       || JSON.stringify(nextSettings.mergeChecks) !== JSON.stringify(current.settings.mergeChecks)
     if (togglesWorktrees && ([...jobs, ...orphans].some(item => item.root === root) || mergeControllers.has(root) || mergeWorkers.has(root)
@@ -2487,6 +2494,7 @@ ipcMain.handle('saveProjectSettings', (event, dir, request) => {
     emitSessions(root)
     if (saved.settings.autoSummary) scheduleSummary(root).catch(e => console.error(e))
     if (saved.settings.worktreesEnabled) pumpMerge(root).catch(e => console.error(e))
+    if (saved.settings.teamBrain.memory) syncMemory(root).catch(e => memoryFailed(root, e))
     return saved
   })
 })
@@ -3033,6 +3041,133 @@ ipcMain.handle('about', event => {
   return { version: app.getVersion(), author, license, homepage, changelog }
 })
 // Cài đặt › CLI Agent. Kept in userData, not .chat/: it names what the app executes, and agents can write .chat
+// ---- Team Brain: MCP STDIO-over-SSH on the team's Mac mini. Connection (host/user/key/member) is per machine, in
+// userData; what a box uses (project, A read / B write / C memory) is in its trusted project.json.
+const teamBrainFile = () => path.join(app.getPath('userData'), 'teambrain.json')
+const SSH = process.env.AGENT_CHAT_TEAM_BRAIN_SSH || (process.platform === 'win32' ? 'ssh' : '/usr/bin/ssh') // env: the QA fake server
+function teamBrainConfig() {
+  try { const saved = JSON.parse(fs.readFileSync(teamBrainFile(), 'utf8')); return saved && typeof saved === 'object' ? saved : {} } catch { return {} }
+}
+// these land in ssh's argv: no leading '-', no spaces, an absolute key path
+function teamBrainSsh(cfg = teamBrainConfig()) {
+  const word = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+  if (!word.test(cfg.host || '') || !word.test(cfg.user || '') || typeof cfg.key !== 'string' || !path.isAbsolute(cfg.key)) return null
+  return ['-i', cfg.key, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=15', `${cfg.user}@${cfg.host}`]
+}
+// one connection per call, like the server is built for: initialize → tools/call (or tools/list when tool is null)
+function teamBrainCall(tool, args = {}, { cfg = teamBrainConfig(), timeoutMs = 20000 } = {}) {
+  const argv = teamBrainSsh(cfg)
+  if (!argv) return Promise.reject(new Error('Chưa cấu hình kết nối Team Brain (Cài đặt › Team Brain)'))
+  return new Promise((resolve, reject) => {
+    const c = spawn(SSH, argv, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    let out = '', err = '', done = false
+    const send = message => c.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+    const finish = (error, value) => {
+      if (done) return
+      done = true; clearTimeout(timer); c.kill()
+      if (error) reject(error); else resolve(value)
+    }
+    const timer = setTimeout(() => finish(new Error('Team Brain không phản hồi (quá thời gian)')), timeoutMs)
+    c.stdout.setEncoding('utf8').on('data', chunk => {
+      out += chunk
+      for (let i; (i = out.indexOf('\n')) >= 0;) {
+        let m; const line = out.slice(0, i); out = out.slice(i + 1)
+        try { m = JSON.parse(line) } catch { continue }
+        if (m.error) return finish(new Error(m.error.message || 'Team Brain báo lỗi'))
+        if (m.id === 1) {
+          send({ method: 'notifications/initialized' })
+          send(tool ? { id: 2, method: 'tools/call', params: { name: tool, arguments: args } } : { id: 2, method: 'tools/list' })
+        }
+        if (m.id === 2) {
+          const r = m.result || {}, text = r.content?.[0]?.text || ''
+          if (r.isError) return finish(Object.assign(new Error(text || 'Team Brain báo lỗi'), { conflict: /Project memory changed/.test(text) }))
+          try { finish(null, tool ? r.structuredContent ?? JSON.parse(text) : r) } catch { finish(new Error('Team Brain trả kết quả không đọc được')) }
+        }
+      }
+    })
+    c.stderr.setEncoding('utf8').on('data', chunk => { err = (err + chunk).slice(-2000) })
+    c.stdin.on('error', () => {})
+    c.on('error', e => finish(e))
+    c.on('close', code => finish(new Error(err.trim().split('\n').pop() || `Team Brain đóng kết nối (mã ${code})`)))
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'agent-chat', version: '1' } } })
+  })
+}
+const isPm = agent => agent.name === 'pm' || /product manager|\bPM\b/.test(agent.role || '')
+// what one agent run gets (core turns it into CLI flags + a prompt note); null = nothing to add
+function teamBrainFor(root, agent) {
+  const tb = core.projectSettings(root).settings.teamBrain, cfg = teamBrainConfig(), args = teamBrainSsh(cfg)
+  const tools = [...(tb.read ? ['search_team_brain', 'get_project_context', 'read_team_brain_note'] : []),
+    ...(tb.write && isPm(agent) && cfg.member ? ['capture_decision', 'submit_bug_lesson'] : [])]
+  return args && tools.length ? { command: SSH, args, tools, project: tb.project, member: cfg.member || '' } : null
+}
+// C: .chat/memory.md is the local copy of 10_Projects/<project>/Memory.md. base/revision = what both last agreed on.
+const memoryStateFile = () => path.join(app.getPath('userData'), 'teambrain-memory.json')
+const memoryQueues = new Map(), memoryFailedAt = new Map()
+function syncMemory(root) {
+  const run = (memoryQueues.get(root) || Promise.resolve()).then(() => syncMemoryNow(root))
+  memoryQueues.set(root, run.catch(() => {}))
+  return run
+}
+async function syncMemoryNow(root) {
+  const { project, memory } = core.projectSettings(root).settings.teamBrain
+  if (!memory) return
+  const key = `${root}\0${core.chatName(root)}`, file = core.chat(root, 'memory.md')
+  let states = {}
+  try { states = JSON.parse(fs.readFileSync(memoryStateFile(), 'utf8')) || {} } catch {}
+  const readLocal = () => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const local = readLocal(), state = states[key]
+    const remote = await teamBrainCall('read_project_memory', { project })
+    let next
+    if (!state) next = !remote.content || local.trim() === '' || local === '# Memory chung\n' ? remote.content || local : core.mergeMemory('', local, remote.content)
+    else if (local === state.base) next = remote.content
+    else next = remote.revision === state.revision ? local : core.mergeMemory(state.base, local, remote.content)
+    let revision = remote.revision
+    if (next !== remote.content || revision === null) {
+      try { revision = (await teamBrainCall('write_project_memory', { project, content: next, expectedRevision: remote.revision })).revision }
+      catch (e) { if (e.conflict) continue; throw e }
+    }
+    if (readLocal() !== local) continue // an agent wrote memory.md meanwhile: merge again, never overwrite its lines
+    if (next !== local) core.atomicWrite(file, next)
+    states[key] = { base: next, revision }
+    core.atomicWrite(memoryStateFile(), JSON.stringify(states))
+    memoryFailedAt.delete(root)
+    return
+  }
+  throw new Error('Memory Team Brain đổi liên tục, thử lại sau')
+}
+// before a run: skip for a minute after a failure so a dead VPN doesn't add 8s to every turn
+async function pullMemoryBeforeRun(root) {
+  if (!core.projectSettings(root).settings.teamBrain.memory || Date.now() - (memoryFailedAt.get(root) || 0) < 60_000) return
+  await syncMemory(root).catch(e => memoryFailed(root, e))
+}
+function memoryFailed(root, e) {
+  memoryFailedAt.set(root, Date.now())
+  console.error('Không đồng bộ được memory Team Brain:', e.message)
+  win?.webContents.send('team-brain-error', root, `Không đồng bộ được memory Team Brain, đang dùng bản trên máy: ${e.message}`)
+}
+ipcMain.handle('teamBrainConfig', event => { validSender(event); const cfg = teamBrainConfig(); return { host: cfg.host || '', user: cfg.user || '', key: cfg.key || '', member: cfg.member || '' } })
+ipcMain.handle('saveTeamBrainConfig', (event, input) => {
+  validSender(event)
+  return apiCall(async () => {
+    const cfg = Object.fromEntries(['host', 'user', 'key', 'member'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
+    if (cfg.member && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(cfg.member)) throw new Error('Member id chỉ gồm chữ thường, số và gạch ngang')
+    if ((cfg.host || cfg.user || cfg.key) && !teamBrainSsh(cfg)) throw new Error('Host/user chỉ gồm chữ, số, . _ -; key phải là đường dẫn tuyệt đối')
+    core.atomicWrite(teamBrainFile(), JSON.stringify(cfg, null, 2))
+    return cfg
+  })
+})
+// "Kiểm tra": lists the tools, and reads the box's project memory when a project is given (proves the project is known)
+ipcMain.handle('testTeamBrain', (event, input, project) => {
+  validSender(event)
+  return apiCall(async () => {
+    const cfg = Object.fromEntries(['host', 'user', 'key'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
+    const listed = await teamBrainCall(null, {}, { cfg })
+    const memory = project ? await teamBrainCall('read_project_memory', { project }, { cfg }) : null
+    return { tools: (listed.tools || []).map(t => t.name), memoryChars: memory ? memory.content.length : null }
+  })
+})
+
 const cliPathsFile = () => path.join(app.getPath('userData'), 'cli-paths.json')
 function savedCliPaths() {
   try { const saved = JSON.parse(fs.readFileSync(cliPathsFile(), 'utf8')); return saved && typeof saved === 'object' ? saved : {} } catch { return {} }

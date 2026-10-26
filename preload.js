@@ -57,6 +57,9 @@ if (process.isMainFrame !== false) {
     models: cli => ipcRenderer.invoke('models', cli),
     useSession: (dir, name, cli, id, workspaceId = null) => ipcRenderer.invoke('useSession', dir, name, cli, id, workspaceId),
     resetSession: (dir, name) => ipcRenderer.invoke('resetSession', dir, name),
+    teamBrainConfig: () => ipcRenderer.invoke('teamBrainConfig'),
+    saveTeamBrainConfig: cfg => ipcRenderer.invoke('saveTeamBrainConfig', cfg),
+    testTeamBrain: (cfg, project) => ipcRenderer.invoke('testTeamBrain', cfg, project),
     on: (channel, fn) => {
       const handler = (_, ...args) => fn(...args)
       ipcRenderer.on(channel, handler)

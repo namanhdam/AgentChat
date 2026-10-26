@@ -511,6 +511,7 @@ function initSettingsNav() {
   $('#tab-general').onclick = () => { currentSettingTab = 'general'; updateSettingsViews() }
   $('#tab-worktree').onclick = () => { currentSettingTab = 'worktree'; updateSettingsViews() }
   $('#tab-limits').onclick = () => { currentSettingTab = 'limits'; updateSettingsViews() }
+  $('#tab-teambrain').onclick = () => { currentSettingTab = 'teambrain'; updateSettingsViews() }
   $('#sidebar-add-btn').onclick = addAgent
 }
 
@@ -529,11 +530,13 @@ function updateSettingsViews() {
   $('#pane-general').hidden = currentSettingTab !== 'general'
   $('#pane-worktree').hidden = currentSettingTab !== 'worktree'
   $('#pane-limits').hidden = currentSettingTab !== 'limits'
+  $('#pane-teambrain').hidden = currentSettingTab !== 'teambrain'
   ed.hidden = !isAgentTab
 
   $('#tab-general').classList.toggle('active', currentSettingTab === 'general')
   $('#tab-worktree').classList.toggle('active', currentSettingTab === 'worktree')
   $('#tab-limits').classList.toggle('active', currentSettingTab === 'limits')
+  $('#tab-teambrain').classList.toggle('active', currentSettingTab === 'teambrain')
   ;[...$('#settings-agent-nav').children].forEach((item, i) => item.classList.toggle('active', currentSettingTab === 'agent:' + i))
   ;[...ed.children].forEach((c, i) => { c.hidden = i !== agentIdx })
 }
@@ -917,6 +920,23 @@ $('#gear').onclick = async () => {
   $('#setting-merge-checks').value = (currentSettings.mergeChecks || ['npm run check']).join('\n')
   $('#setting-chain-limit').value = currentSettings.chainLimit ?? currentSettings.maxHops ?? 12
   $('#setting-cost-ceiling').value = currentSettings.costCeiling != null ? currentSettings.costCeiling : ''
+  const tb = currentSettings.teamBrain || {}, tbCfg = await api.teamBrainConfig()
+  for (const k of ["host", "user", "key", "member"]) $(`#tb-${k}`).value = tbCfg?.[k] || ""
+  $('#tb-project').value = tb.project || ''
+  $('#tb-read').checked = !!tb.read; $('#tb-write').checked = !!tb.write; $('#tb-memory').checked = !!tb.memory
+  // C is chosen once, for a new box: switching later would split the memory in two
+  const memoryLocked = (currentTotals?.total || 0) > 0
+  $('#tb-memory').disabled = memoryLocked; $('#tb-project').disabled = memoryLocked && !!tb.memory
+  $('#tb-memory-note').textContent = memoryLocked ? 'Box đã có tin nhắn nên không đổi được; tạo box mới để chọn.' : 'Chỉ chọn được khi box chưa có tin nhắn.'
+  $('#tb-msg').textContent = ''
+  $('#tb-test').onclick = async () => {
+    $('#tb-msg').textContent = 'Đang kết nối…'
+    const cfg = Object.fromEntries(['host', 'user', 'key'].map(k => [k, $(`#tb-${k}`).value.trim()]))
+    const res = await api.testTeamBrain(cfg, $('#tb-project').value.trim() || null)
+    $('#tb-msg').textContent = !res.ok ? `Lỗi: ${res.error.message}` : `Kết nối được, ${res.tools.length} tool.`
+      + (res.memoryChars == null ? '' : ` Memory của project: ${res.memoryChars} ký tự.`)
+      + (res.tools.includes('read_project_memory') ? '' : ' Server chưa có tool memory (cần cập nhật server).')
+  }
 
   const isGitRepo = worktreeState && worktreeState.available !== false && worktreeState.reason !== 'NOT_REPO' && worktreeState.reason !== 'GIT_MISSING'
   if (!isGitRepo) {
@@ -1184,6 +1204,15 @@ $('#save').onclick = async () => {
     costCeiling = Number(parsedCost.toFixed(4))
   }
 
+  const teamBrain = { project: $('#tb-project').value.trim(), read: $('#tb-read').checked, write: $('#tb-write').checked, memory: $('#tb-memory').checked }
+  const tbRes = await api.saveTeamBrainConfig(Object.fromEntries(['host', 'user', 'key', 'member'].map(k => [k, $(`#tb-${k}`).value.trim()])))
+  if (!tbRes.ok) {
+    $('#err').textContent = tbRes.error.message
+    currentSettingTab = 'teambrain'
+    updateSettingsViews()
+    return
+  }
+
   const saveDir = dir
   try {
     // main announces the new team (team-changed) before this call returns; that echo of our own save is not
@@ -1209,7 +1238,8 @@ $('#save').onclick = async () => {
         chainLimit,
         maxHops: chainLimit,
         costCeiling,
-        name: $('#setting-box-name').value.trim()
+        name: $('#setting-box-name').value.trim(),
+        teamBrain
       }
     })
     if (!pRes.ok) {
@@ -5049,6 +5079,7 @@ api.on('worktree-state', (d, state) => {
   }
 })
 
+api.on('team-brain-error', (d, text) => { if (d === dir) showToast(text) })
 api.on('project-settings', (d, data) => {
   if (d === dir && data) {
     if (data.settings) currentSettings = data.settings

@@ -921,22 +921,19 @@ $('#gear').onclick = async () => {
   $('#setting-chain-limit').value = currentSettings.chainLimit ?? currentSettings.maxHops ?? 12
   $('#setting-cost-ceiling').value = currentSettings.costCeiling != null ? currentSettings.costCeiling : ''
   const tb = currentSettings.teamBrain || {}, tbCfg = await api.teamBrainConfig()
-  for (const k of ["host", "user", "key", "member"]) $(`#tb-${k}`).value = tbCfg?.[k] || ""
+  $('#tbx-server').textContent = tbCfg?.host ? `${tbCfg.user}@${tbCfg.host}` : 'Chưa cấu hình'
+  $('#tbx-key').textContent = tbCfg?.key || '—'
+  $('#tbx-member').value = tb.member || ''
+  $('#tbx-member').placeholder = tbCfg?.member ? `Mặc định: ${tbCfg.member}` : 'Chưa đặt'
+  $('#tbx-edit').onclick = () => openAppSettings('mcp')
   $('#tb-project').value = tb.project || ''
   $('#tb-read').checked = !!tb.read; $('#tb-write').checked = !!tb.write; $('#tb-memory').checked = !!tb.memory
   // C is chosen once, for a new box: switching later would split the memory in two
   const memoryLocked = (currentTotals?.total || 0) > 0
   $('#tb-memory').disabled = memoryLocked; $('#tb-project').disabled = memoryLocked && !!tb.memory
   $('#tb-memory-note').textContent = memoryLocked ? 'Box đã có tin nhắn nên không đổi được; tạo box mới để chọn.' : 'Chỉ chọn được khi box chưa có tin nhắn.'
-  $('#tb-msg').textContent = ''
-  $('#tb-test').onclick = async () => {
-    $('#tb-msg').textContent = 'Đang kết nối…'
-    const cfg = Object.fromEntries(['host', 'user', 'key'].map(k => [k, $(`#tb-${k}`).value.trim()]))
-    const res = await api.testTeamBrain(cfg, $('#tb-project').value.trim() || null)
-    $('#tb-msg').textContent = !res.ok ? `Lỗi: ${res.error.message}` : `Kết nối được, ${res.tools.length} tool.`
-      + (res.memoryChars == null ? '' : ` Memory của project: ${res.memoryChars} ký tự.`)
-      + (res.tools.includes('read_project_memory') ? '' : ' Server chưa có tool memory (cần cập nhật server).')
-  }
+  $('#tbx-msg').textContent = ''
+  $('#tbx-test').onclick = () => testTeamBrain(null, $('#tb-project').value.trim() || null, '#tbx-msg')
 
   const isGitRepo = worktreeState && worktreeState.available !== false && worktreeState.reason !== 'NOT_REPO' && worktreeState.reason !== 'GIT_MISSING'
   if (!isGitRepo) {
@@ -1204,14 +1201,8 @@ $('#save').onclick = async () => {
     costCeiling = Number(parsedCost.toFixed(4))
   }
 
-  const teamBrain = { project: $('#tb-project').value.trim(), read: $('#tb-read').checked, write: $('#tb-write').checked, memory: $('#tb-memory').checked }
-  const tbRes = await api.saveTeamBrainConfig(Object.fromEntries(['host', 'user', 'key', 'member'].map(k => [k, $(`#tb-${k}`).value.trim()])))
-  if (!tbRes.ok) {
-    $('#err').textContent = tbRes.error.message
-    currentSettingTab = 'teambrain'
-    updateSettingsViews()
-    return
-  }
+  const teamBrain = { project: $('#tb-project').value.trim(), member: $('#tbx-member').value.trim(),
+    read: $('#tb-read').checked, write: $('#tb-write').checked, memory: $('#tb-memory').checked }
 
   const saveDir = dir
   try {
@@ -4860,6 +4851,26 @@ api.about().then(info => {
 }).catch(() => {})
 $('#about-repo').onclick = () => about?.homepage && api.openLink(null, about.homepage).catch(e => showToast(e.message.replace(/^.*?Error: /, '')))
 
+// Cài đặt chung › MCP: the Team Brain connection, one per machine (main keeps it in userData)
+const tbFields = () => Object.fromEntries(['host', 'user', 'key', 'member'].map(k => [k, $(`#tb-${k}`).value.trim()]))
+async function testTeamBrain(cfg, project, msg) {
+  $(msg).textContent = 'Đang kết nối…'
+  const res = await api.testTeamBrain(cfg, project)
+  $(msg).textContent = !res.ok ? `Lỗi: ${res.error.message}` : `Kết nối được, ${res.tools.length} tool.`
+    + (res.memoryChars == null ? '' : ` Memory của project: ${res.memoryChars} ký tự.`)
+    + (res.tools.includes('read_project_memory') ? '' : ' Server chưa có tool memory (cần cập nhật server).')
+}
+async function renderTeamBrain() {
+  const cfg = await api.teamBrainConfig()
+  for (const k of ['host', 'user', 'key', 'member']) $(`#tb-${k}`).value = cfg?.[k] || ''
+  $('#tb-msg').textContent = ''
+}
+$('#tb-save').onclick = async () => {
+  const res = await api.saveTeamBrainConfig(tbFields())
+  $('#tb-msg').textContent = res.ok ? 'Đã lưu.' : `Lỗi: ${res.error.message}`
+}
+$('#tb-test').onclick = () => testTeamBrain(tbFields(), null, '#tb-msg')
+
 // Cài đặt chung: sections in a sidebar; the search narrows the sections and the rows inside them (accents optional)
 let appPane = 'font'
 const appPanes = () => [...document.querySelectorAll('#app-settings .settings-pane')]
@@ -4869,6 +4880,7 @@ function showAppPane(name) {
   for (const pane of appPanes()) { pane.hidden = pane.dataset.pane !== name; appNav(pane.dataset.pane).classList.toggle('active', pane.dataset.pane === name) }
   if (name === 'agent' && !cliState) scanClis()
   if (name === 'font') renderFont()
+  if (name === 'mcp') renderTeamBrain()
   if (name === 'about' && about && !aboutShown) {
     aboutShown = true
     $('#about-body').replaceChildren(renderMarkdown(about.changelog || 'Chưa có danh sách thay đổi.'))

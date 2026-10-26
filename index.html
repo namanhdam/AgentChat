@@ -963,13 +963,12 @@
         <div class="settings-card box">
           <div class="settings-card-hdr">
             <h3>Kết nối Team Brain</h3>
-            <small>MCP trên máy chủ của team, qua SSH. Dùng chung cho mọi box trên máy này.</small>
+            <small>Dùng chung cho mọi box, sửa trong Cài đặt chung › MCP.</small>
           </div>
-          <div class="proj-settings-row"><label for="tb-host"><b>Máy chủ:</b></label><input type="text" id="tb-host" class="f" placeholder="may-chu.local" style="flex:1;min-width:0;"></div>
-          <div class="proj-settings-row"><label for="tb-user"><b>User SSH:</b></label><input type="text" id="tb-user" class="f" placeholder="ten-user" style="flex:1;min-width:0;"></div>
-          <div class="proj-settings-row"><label for="tb-key"><b>SSH key:</b></label><input type="text" id="tb-key" class="f" placeholder="/Users/ban/.ssh/teambrain" style="flex:1;min-width:0;"></div>
-          <div class="proj-settings-row"><label for="tb-member"><b>Member id:</b></label><input type="text" id="tb-member" class="f" placeholder="trùng với key, cần cho việc ghi" style="flex:1;min-width:0;"></div>
-          <div class="proj-settings-row"><small id="tb-msg" style="color:var(--muted);flex:1;"></small><button type="button" id="tb-test" class="press">Kiểm tra</button></div>
+          <div class="proj-settings-row"><b>Máy chủ:</b><span id="tbx-server" style="flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;"></span></div>
+          <div class="proj-settings-row"><b>SSH key:</b><span id="tbx-key" style="flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;"></span></div>
+          <div class="proj-settings-row"><label for="tbx-member"><b>Member id của box:</b></label><input type="text" id="tbx-member" class="f" style="flex:1;min-width:0;"></div>
+          <div class="proj-settings-row"><small id="tbx-msg" style="color:var(--muted);flex:1;"></small><button type="button" id="tbx-edit" class="box press btn sm">Cài đặt chung</button><button type="button" id="tbx-test" class="box press btn sm">Kiểm tra</button></div>
         </div>
         <div class="settings-card box">
           <div class="settings-card-hdr">
@@ -1056,7 +1055,7 @@
       <div id="app-settings-nav" class="settings-nav-section" role="navigation" aria-label="Mục cài đặt">
         <button type="button" class="settings-nav-item" data-pane="font"><span class="settings-nav-icon"><i data-icon="type"></i></span><span class="settings-nav-label">Font chữ</span></button>
         <button type="button" class="settings-nav-item" data-pane="agent"><span class="settings-nav-icon"><i data-icon="terminal"></i></span><span class="settings-nav-label">Agent</span></button>
-        <button type="button" class="settings-nav-item" data-pane="mcp"><span class="settings-nav-icon"><i data-icon="plug"></i></span><span class="settings-nav-label">MCP</span><span class="settings-nav-soon">sắp có</span></button>
+        <button type="button" class="settings-nav-item" data-pane="mcp"><span class="settings-nav-icon"><i data-icon="plug"></i></span><span class="settings-nav-label">MCP</span></button>
         <button type="button" class="settings-nav-item" data-pane="skill"><span class="settings-nav-icon"><i data-icon="spark"></i></span><span class="settings-nav-label">Skill</span><span class="settings-nav-soon">sắp có</span></button>
         <button type="button" class="settings-nav-item" data-pane="language"><span class="settings-nav-icon"><i data-icon="globe"></i></span><span class="settings-nav-label">Ngôn ngữ</span></button>
         <button type="button" class="settings-nav-item" data-pane="about"><span class="settings-nav-icon"><i data-icon="info"></i></span><span class="settings-nav-label">Giới thiệu</span></button>
@@ -1098,8 +1097,15 @@
           </div>
         </div>
       </section>
-      <section class="settings-pane" data-pane="mcp" data-keys="mcp server công cụ tool">
-        <div class="settings-card box"><div class="soon"><i data-icon="plug"></i><b>MCP</b>Quản lý MCP server dùng chung cho các agent. Đang phát triển.</div></div>
+      <section class="settings-pane" data-pane="mcp" data-keys="mcp server công cụ tool team brain">
+        <div class="settings-card box">
+          <div class="settings-card-hdr"><h3>Team Brain</h3><small>MCP trên máy chủ của team, nối qua SSH. Từng box chọn project và bật tính năng trong Cài đặt nhóm › Team Brain.</small></div>
+          <div class="set-row" data-keys="máy chủ host server ip"><label for="tb-host">Máy chủ</label><input id="tb-host" class="f" placeholder="may-chu.local" autocomplete="off" spellcheck="false"></div>
+          <div class="set-row" data-keys="user ssh tài khoản"><label for="tb-user">User SSH</label><input id="tb-user" class="f" placeholder="ten-user" autocomplete="off" spellcheck="false"></div>
+          <div class="set-row" data-keys="ssh key khóa private"><label for="tb-key">SSH key</label><input id="tb-key" class="f" placeholder="/Users/ban/.ssh/teambrain" autocomplete="off" spellcheck="false"><small>Đường dẫn tuyệt đối tới private key admin cấp.</small></div>
+          <div class="set-row" data-keys="member id thành viên"><label for="tb-member">Member id mặc định</label><input id="tb-member" class="f" placeholder="trùng với key, cần cho việc ghi" autocomplete="off" spellcheck="false"><small>Box nào không đặt member id riêng thì dùng giá trị này.</small></div>
+          <div class="set-row" data-keys="lưu kiểm tra kết nối"><div class="set-inline"><button id="tb-save" class="box press btn sm" type="button">Lưu</button><button id="tb-test" class="box press btn sm" type="button">Kiểm tra kết nối</button><small id="tb-msg"></small></div></div>
+        </div>
       </section>
       <section class="settings-pane" data-pane="skill" data-keys="skill kỹ năng">
         <div class="settings-card box"><div class="soon"><i data-icon="spark"></i><b>Skill</b>Quản lý skill dùng chung cho các agent. Đang phát triển.</div></div>

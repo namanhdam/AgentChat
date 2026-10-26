@@ -3097,8 +3097,8 @@ const isPm = agent => agent.name === 'pm' || /product manager|\bPM\b/.test(agent
 function teamBrainFor(root, agent) {
   const tb = core.projectSettings(root).settings.teamBrain, cfg = teamBrainConfig(), args = teamBrainSsh(cfg)
   const tools = [...(tb.read ? ['search_team_brain', 'get_project_context', 'read_team_brain_note'] : []),
-    ...(tb.write && isPm(agent) && cfg.member ? ['capture_decision', 'submit_bug_lesson'] : [])]
-  return args && tools.length ? { command: SSH, args, tools, project: tb.project, member: cfg.member || '' } : null
+    ...(tb.write && isPm(agent) && (tb.member || cfg.member) ? ['capture_decision', 'submit_bug_lesson'] : [])]
+  return args && tools.length ? { command: SSH, args, tools, project: tb.project, member: tb.member || cfg.member || '' } : null
 }
 // C: .chat/memory.md is the local copy of 10_Projects/<project>/Memory.md. base/revision = what both last agreed on.
 const memoryStateFile = () => path.join(app.getPath('userData'), 'teambrain-memory.json')
@@ -3161,7 +3161,8 @@ ipcMain.handle('saveTeamBrainConfig', (event, input) => {
 ipcMain.handle('testTeamBrain', (event, input, project) => {
   validSender(event)
   return apiCall(async () => {
-    const cfg = Object.fromEntries(['host', 'user', 'key'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
+    // null = the saved connection (box settings); an object = what Cài đặt chung › MCP shows, maybe not saved yet
+    const cfg = input == null ? teamBrainConfig() : Object.fromEntries(['host', 'user', 'key'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
     const listed = await teamBrainCall(null, {}, { cfg })
     const memory = project ? await teamBrainCall('read_project_memory', { project }, { cfg }) : null
     return { tools: (listed.tools || []).map(t => t.name), memoryChars: memory ? memory.content.length : null }

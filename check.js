@@ -857,9 +857,9 @@ async function sprint11CoreChecks() {
 function teamBrainCoreChecks() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-tb-')); core.init(d)
   const tbOf = input => core.normalizeProjectSettings({ teamBrain: input }).teamBrain
-  assert.deepStrictEqual(tbOf(undefined), { project: '', read: false, write: false, memory: false })
-  assert.deepStrictEqual(tbOf({ project: ' demo ', read: true }), { project: 'demo', read: true, write: false, memory: false })
-  for (const bad of [{ read: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, []])
+  assert.deepStrictEqual(tbOf(undefined), { project: '', member: '', read: false, write: false, memory: false })
+  assert.deepStrictEqual(tbOf({ project: ' demo ', member: ' bot ', read: true }), { project: 'demo', member: 'bot', read: true, write: false, memory: false })
+  for (const bad of [{ read: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, { member: 'Bot' }, { member: '-x' }, []])
     assert.throws(() => tbOf(bad), /Team Brain/, JSON.stringify(bad))
   const tb = { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'], tools: ['search_team_brain'], project: 'demo', member: 'bot' }
   const agent = { permissions: { mode: 'edit', allowTools: [] }, allowedCommands: [], teamBrain: tb }
@@ -3850,6 +3850,11 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     cfg = await call('projectSettings', tbRoot)
     assert.ok((await tbSave({ project: 'demo', read: false, write: true, memory: true })).ok)
     assert.ok(internals.teamBrainFor(tbRoot, { name: 'pm', role: 'x' }).tools.includes('capture_decision'))
+    assert.strictEqual(internals.teamBrainFor(tbRoot, { name: 'pm' }).member, 'bot', 'no box member id: the machine default')
+    assert.deepStrictEqual(await call('testTeamBrain', null, null), { ok: true, tools: ['read_project_memory', 'write_project_memory'], memoryChars: null }, 'null = saved connection')
+    cfg = await call('projectSettings', tbRoot)
+    assert.ok((await tbSave({ project: 'demo', member: 'pm-bot', read: false, write: true, memory: true })).ok)
+    assert.strictEqual(internals.teamBrainFor(tbRoot, { name: 'pm' }).member, 'pm-bot', 'the box member id wins')
     assert.strictEqual(internals.teamBrainFor(tbRoot, { name: 'dev', role: 'Developer' }), null, 'write tools are the PM\'s only')
     await core.appendLogIndexed(tbRoot, { from: 'user', text: 'chào', at: new Date().toISOString() })
     cfg = await call('projectSettings', tbRoot)
@@ -3905,7 +3910,7 @@ function appSettingsChecks() {
     classList: { toggle(c, on) { navs[name].active = on } } }]))
   const search = { value: '' }, empty = { hidden: true }, scans = []
   const ctx = { fold: s => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase(), cliState: null, scanClis: () => scans.push(1),
-    renderFont() {}, about: null, aboutShown: false, $: s => s === '#app-settings-search' ? search : empty,
+    renderFont() {}, renderTeamBrain() {}, about: null, aboutShown: false, $: s => s === '#app-settings-search' ? search : empty,
     document: { querySelectorAll: () => panes, querySelector: s => navs[/data-pane="(\w+)"/.exec(s)[1]] } }
   vm.createContext(ctx); vm.runInContext(code + '\n;this.filter = filterAppSettings; this.pane = () => appPane', ctx)
   const shown = () => panes.filter(p => !p.hidden).map(p => p.dataset.pane), navShown = () => Object.keys(navs).filter(n => !navs[n].hidden)

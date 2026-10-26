@@ -934,9 +934,12 @@ function normalizeProjectSettings(input = {}) {
 // memory = memory.md đồng bộ với 10_Projects/<project>/Memory.md (C, chỉ chọn khi box chưa có tin nhắn)
 function normalizeTeamBrain(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('INVALID_ARGUMENT', 'Cấu hình Team Brain không hợp lệ')
-  const t = { project: input.project ?? '', read: input.read ?? false, write: input.write ?? false, memory: input.memory ?? false }
+  const t = { project: input.project ?? '', member: input.member ?? '', read: input.read ?? false, write: input.write ?? false, memory: input.memory ?? false }
   if (typeof t.project !== 'string' || !/^([a-z0-9]+(-[a-z0-9]+)*)?$/.test(t.project = t.project.trim()) || t.project.length > 96)
     throw fail('INVALID_ARGUMENT', 'Project Team Brain chỉ gồm chữ thường, số và gạch ngang')
+  // per box: who this box writes as on Team Brain ('' = the machine's default from Cài đặt chung › MCP)
+  if (typeof t.member !== 'string' || !/^([a-z0-9]+(-[a-z0-9]+)*)?$/.test(t.member = t.member.trim()) || t.member.length > 64)
+    throw fail('INVALID_ARGUMENT', 'Member id Team Brain chỉ gồm chữ thường, số và gạch ngang')
   if (![t.read, t.write, t.memory].every(v => typeof v === 'boolean')) throw fail('INVALID_ARGUMENT', 'Cấu hình Team Brain không hợp lệ')
   if ((t.read || t.write || t.memory) && !t.project) throw fail('INVALID_ARGUMENT', 'Bật Team Brain cần tên project')
   return t

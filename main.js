@@ -847,7 +847,6 @@ async function post(dir, from, text, extra = {}, appendOptions = {}) {
   }
   logGenerations.set(root, appended.generation)
   win?.webContents.send('message', dir, appended.message, { generation: appended.generation, total: appended.total, totals: appended.totals })
-  if (from === 'user') userActiveOn.set(boxKey(root), { root, day: localDate() })
   queueActivity(root, appended.message).catch(e => console.error('Không ghi được hoạt động Team Brain:', e.message))
   return { ...appended.message, ...(appended.taskError ? { taskError: appended.taskError } : {}) }
 }
@@ -2398,7 +2397,14 @@ function dismissedNeeds(root) {
   if (!needsDismissed) { try { needsDismissed = JSON.parse(fs.readFileSync(needsFile(), 'utf8')) } catch { needsDismissed = {} } }
   return new Set(needsDismissed[core.chat(root)] || [])
 }
-const needsFor = root => core.needsYou(root, dismissedNeeds(root))
+// "Cần bạn": what the log asks of the user, plus today's push reminder for a linked box
+async function needsFor(root) {
+  const dismissed = dismissedNeeds(root), items = await core.needsYou(root, dismissed)
+  const at = remindTime().toISOString()
+  if (!dismissed.has(`push:${at}`) && await pushDue(root).catch(() => false))
+    items.unshift({ kind: 'push', seq: 'push', from: 'pm', at, text: `Hôm nay box chưa đẩy lên Team Brain (dự án ${linkedProject(root)}). Bấm Đẩy để PM gửi quyết định, bài học và báo cáo ngày.` })
+  return items
+}
 
 ipcMain.handle('projects', async event => {
   validSender(event)
@@ -2424,7 +2430,7 @@ ipcMain.handle('dismissNeed', (event, dir, key) => {
   validSender(event)
   return apiCall(async () => {
     const root = knownProject(dir)
-    if (typeof key !== 'string' || !/^\d+:[\w.:+-]{1,40}$/.test(key)) throw gitError('INVALID_ARGUMENT', 'Mục không hợp lệ')
+    if (typeof key !== 'string' || !/^(\d+|push):[\w.:+-]{1,40}$/.test(key)) throw gitError('INVALID_ARGUMENT', 'Mục không hợp lệ')
     const keys = [...dismissedNeeds(root), key].slice(-500) // loads the store before it's indexed
     needsDismissed[core.chat(root)] = keys
     core.atomicWrite(needsFile(), JSON.stringify(needsDismissed))
@@ -3205,19 +3211,32 @@ function pushDone(root, startedAt) {
     type: 'push', at: new Date().toISOString(), box: boxLabel(root) }])
   win?.webContents.send('team-brain-status', root)
 }
-// 17:30 reminder for a linked box that had a message from the user today and wasn't pushed yet
-const userActiveOn = new Map(), remindedOn = new Map()
-function remindPush(now = new Date()) {
-  if (now.getHours() * 60 + now.getMinutes() < 17 * 60 + 30) return
-  const today = localDate(now), state = readPushState()
-  for (const [key, { root, day }] of userActiveOn) {
-    if (day !== today || remindedOn.get(key) === today || state[key]?.date === today || boxKey(root) !== key || !linkedProject(root)) continue
+// Daily push reminder (Cài đặt chung › MCP, default 17:30): a linked box where the user wrote today and nobody pushed
+// since midnight. Read from the log and the push state, so it survives a restart or a box switch; the banner and
+// "Cần bạn" show it until the push, the notification comes once a day.
+const REMIND_AT = /^([01]\d|2[0-3]):[0-5]\d$/
+const remindTime = (now = new Date()) => {
+  const [h, m] = (REMIND_AT.test(teamBrainConfig().remindAt) ? teamBrainConfig().remindAt : '17:30').split(':').map(Number)
+  return new Date(new Date(now).setHours(h, m, 0, 0))
+}
+async function pushDue(root, now = new Date()) {
+  if (!linkedProject(root) || now < remindTime(now) || readPushState()[boxKey(root)]?.date === localDate(now)) return false
+  const midnight = new Date(now).setHours(0, 0, 0, 0), { records } = await core.getLogIndex(root)
+  for (let i = records.length - 1; i >= 0 && Date.parse(records[i].at) >= midnight; i--) if (records[i].from === 'user') return true
+  return false
+}
+const remindedOn = new Map()
+async function remindPush(now = new Date()) {
+  for (const dir of projects()) {
+    let root; try { root = rootOf(dir) } catch { continue }
+    const key = boxKey(root), today = localDate(now)
+    if (remindedOn.get(key) === today || !await pushDue(root, now).catch(() => false)) continue
     remindedOn.set(key, today)
     win?.webContents.send('team-brain-remind', root)
     if (Notification?.isSupported?.()) new Notification({ title: 'Chưa đẩy lên Team Brain', body: `Box ${boxLabel(root)} hôm nay chưa đẩy quyết định, bài học và tóm tắt.` }).show()
   }
 }
-setInterval(() => { try { remindPush() } catch (e) { console.error(e) } }, 60000).unref?.()
+setInterval(() => { remindPush().catch(e => console.error(e)) }, 60000).unref?.()
 // C: .chat/memory.md is the local copy of 10_Projects/<project>/Memory.md. base/revision = what both last agreed on.
 const memoryStateFile = () => path.join(app.getPath('userData'), 'teambrain-memory.json')
 const memoryQueues = new Map(), memoryFailedAt = new Map()
@@ -3264,12 +3283,15 @@ function memoryFailed(root, e) {
   console.error('Không đồng bộ được memory Team Brain:', e.message)
   win?.webContents.send('team-brain-error', root, `Không đồng bộ được memory Team Brain, đang dùng bản trên máy: ${e.message}`)
 }
-ipcMain.handle('teamBrainConfig', event => { validSender(event); const cfg = teamBrainConfig(); return { host: cfg.host || '', user: cfg.user || '', key: cfg.key || '' } })
+ipcMain.handle('teamBrainConfig', event => { validSender(event); const cfg = teamBrainConfig(); return { host: cfg.host || '', user: cfg.user || '', key: cfg.key || '', remindAt: REMIND_AT.test(cfg.remindAt) ? cfg.remindAt : '17:30' } })
 ipcMain.handle('saveTeamBrainConfig', (event, input) => {
   validSender(event)
   return apiCall(async () => {
     const cfg = Object.fromEntries(['host', 'user', 'key'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']))
     if ((cfg.host || cfg.user || cfg.key) && !teamBrainSsh(cfg)) throw new Error('Host/user chỉ gồm chữ, số, . _ -; key phải là đường dẫn tuyệt đối')
+    const remindAt = typeof input?.remindAt === 'string' ? input.remindAt.trim() : ''
+    if (remindAt && !REMIND_AT.test(remindAt)) throw new Error('Giờ nhắc đẩy dạng HH:MM, ví dụ 17:30')
+    if (remindAt && remindAt !== '17:30') cfg.remindAt = remindAt
     core.atomicWrite(teamBrainFile(), JSON.stringify(cfg, null, 2))
     identity = { key: null, at: 0, value: null, pending: null }
     return cfg
@@ -3296,7 +3318,7 @@ ipcMain.handle('teamBrainStatus', (event, dir) => {
     if (!project) return { linked: false }
     const me = await teamBrainIdentity().catch(() => knownIdentity())
     return { linked: true, project, member: me?.member || null, collectChat: collectsChat(project),
-      lastPushAt: readPushState()[boxKey(root)]?.at || null, pushing: jobs.some(job => job.root === root && job.kind === 'push') }
+      lastPushAt: readPushState()[boxKey(root)]?.at || null, pushing: jobs.some(job => job.root === root && job.kind === 'push'), remind: await pushDue(root) }
   })
 })
 ipcMain.handle('pushTeamBrain', (event, dir) => { validSender(event); return apiCall(() => pushTeamBrain(knownProject(dir))) })

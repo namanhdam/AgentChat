@@ -3648,7 +3648,7 @@ function renderNeeds() {
     const paused = el('span', 'sq')
     paused.append(icon('pause'))
     head.append(item.kind === 'chain' ? paused : avatar(item.from, 'sq'),
-      el('b', '', item.kind === 'chain' ? 'Chuỗi tạm dừng' : item.kind === 'perm' ? `@${item.from} cần quyền` : `@${item.from}`))
+      el('b', '', item.kind === 'chain' ? 'Chuỗi tạm dừng' : item.kind === 'perm' ? `@${item.from} cần quyền` : item.kind === 'push' ? 'Nhắc đẩy báo cáo ngày' : `@${item.from}`))
     if (item.at) head.append(el('time', '', hhmm(item.at)))
     if (item.kind !== 'perm') { // a permission request leaves once granted or dropped
       const hide = needButton('', () => needAction(hide, async () => {
@@ -3663,10 +3663,12 @@ function renderNeeds() {
     }
     const text = el('button', 'need-text', imageLabels(item.text))
     text.type = 'button'
-    text.title = item.kind === 'perm' ? 'Mở mục Quyền' : 'Xem trong cuộc trò chuyện'
-    text.onclick = () => item.kind === 'perm' ? openSettingsForAgent(item.from) : jumpToMessage(item.seq)
+    text.title = item.kind === 'perm' ? 'Mở mục Quyền' : item.kind === 'push' ? 'Đẩy lên Team Brain' : 'Xem trong cuộc trò chuyện'
+    text.onclick = () => item.kind === 'perm' ? openSettingsForAgent(item.from) : item.kind === 'push' ? $('#tb-push').click() : jumpToMessage(item.seq)
     const actions = el('div', 'need-actions')
-    if (item.kind === 'ask') {
+    if (item.kind === 'push') {
+      actions.append(needButton('Đẩy lên Team Brain', () => $('#tb-push').click(), 'btn sm primary'))
+    } else if (item.kind === 'ask') {
       const approve = needButton('Duyệt', () => needAction(approve, () => api.send(dir, `@${item.from} Duyệt ${replyAbout(item)}`)), 'btn sm primary')
       actions.append(approve,
         needButton('Yêu cầu sửa', () => prefill(`@${item.from} Yêu cầu sửa ${replyAbout(item)}: `)),
@@ -4862,7 +4864,7 @@ api.about().then(info => {
 $('#about-repo').onclick = () => about?.homepage && api.openLink(null, about.homepage).catch(e => showToast(e.message.replace(/^.*?Error: /, '')))
 
 // Cài đặt chung › MCP: the Team Brain connection, one per machine (main keeps it in userData)
-const tbFields = () => Object.fromEntries(['host', 'user', 'key'].map(k => [k, $(`#tb-${k}`).value.trim()]))
+const tbFields = () => ({ ...Object.fromEntries(['host', 'user', 'key'].map(k => [k, $(`#tb-${k}`).value.trim()])), remindAt: $('#tb-remind').value })
 const identityText = me => `${me.member} · ${me.role} · ${me.projects.length ? me.projects.map(p => p.project).join(', ') : 'chưa có dự án'}`
 async function testTeamBrain(cfg, project, msg) {
   $(msg).textContent = 'Đang kết nối…'
@@ -4875,6 +4877,7 @@ async function testTeamBrain(cfg, project, msg) {
 async function renderTeamBrain() {
   const cfg = await api.teamBrainConfig()
   for (const k of ['host', 'user', 'key']) $(`#tb-${k}`).value = cfg?.[k] || ''
+  $('#tb-remind').value = cfg?.remindAt || '17:30'
   $('#tb-msg').textContent = ''
   if (cfg?.host) api.teamBrainIdentity().then(res => { if (res?.ok && res.identity) $('#tb-identity').textContent = identityText(res.identity) }).catch(() => {})
 }
@@ -4894,11 +4897,13 @@ async function refreshTeamBrainBanner(remind = false) {
   const s = res?.ok && res.linked ? res : null
   $('#tb-banner').hidden = !s
   if (!s) return
+  remind ||= s.remind
   $('#tb-banner-text').replaceChildren('Team Brain · dự án ', el('b', '', s.project), ' · box báo cáo hoạt động lên Team Brain',
-    s.collectChat ? ' · tin nhắn bạn gửi cho AI cũng được gửi' : '', s.lastPushAt ? ` · đẩy lần cuối ${when(s.lastPushAt)}` : ' · chưa đẩy lần nào')
+    s.collectChat ? ' · tin nhắn bạn gửi cho AI cũng được gửi' : '', s.lastPushAt ? ` · đẩy lần cuối ${when(s.lastPushAt)}` : ' · chưa đẩy lần nào',
+    remind ? el('b', '', ' · hôm nay chưa đẩy') : '')
   $('#tb-push').disabled = s.pushing
   $('#tb-push').textContent = s.pushing ? 'PM đang tổng hợp…' : 'Đẩy lên Team Brain'
-  $('#tb-banner').classList.toggle('remind', remind)
+  $('#tb-banner').classList.toggle('remind', !!remind)
 }
 $('#tb-push').onclick = async () => {
   $('#tb-push').disabled = true
@@ -4907,8 +4912,8 @@ $('#tb-push').onclick = async () => {
   else showToast('PM đang tổng hợp quyết định, bài học và tóm tắt để gửi lên Team Brain')
   refreshTeamBrainBanner()
 }
-api.on('team-brain-status', d => { if (d === dir) refreshTeamBrainBanner() })
-api.on('team-brain-remind', d => { if (d === dir) refreshTeamBrainBanner(true) })
+api.on('team-brain-status', d => { if (d === dir) { refreshTeamBrainBanner(); refreshNeeds() } })
+api.on('team-brain-remind', d => { if (d === dir) { refreshTeamBrainBanner(true); refreshNeeds() } })
 
 
 // Cài đặt chung: sections in a sidebar; the search narrows the sections and the rows inside them (accents optional)

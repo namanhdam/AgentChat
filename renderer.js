@@ -926,16 +926,23 @@ $('#gear').onclick = async () => {
   $('#tbx-key').textContent = tbCfg?.key || '—'
   $('#tbx-identity').textContent = tbCfg?.host ? 'đang hỏi Team Brain…' : '—'
   $('#tbx-edit').onclick = () => openAppSettings('mcp')
-  $('#tb-project').value = tb.project || ''
-  $('#tb-project-list').replaceChildren(); $('#tb-project-note').textContent = ''
-  // who the key is and which projects it may open: asked in the background so the dialog opens at once
-  if (tbCfg?.host) api.teamBrainIdentity().then(res => {
+  // a list, not a text box with suggestions: suggestions hide every project not matching what the box already has
+  const setProjects = (names, known) => {
+    const current = $('#tb-project').value || tb.project || ''
+    $('#tb-project').replaceChildren(new Option('— không gắn —', ''), ...[...new Set([...names, ...(current ? [current] : [])])]
+      .map(p => new Option(known && !names.includes(p) ? `${p} (server không còn thấy)` : p, p)))
+    $('#tb-project').value = current
+  }
+  setProjects([], false); $('#tb-project-note').textContent = ''
+  // who the key is and which projects it may open: asked fresh (a project made on the dashboard a minute ago shows up),
+  // in the background so the dialog opens at once
+  if (tbCfg?.host) api.teamBrainIdentity(true).then(res => {
     const me = res?.ok ? res.identity : null
     $('#tbx-identity').textContent = me ? `${me.member} · ${me.role}` : `không hỏi được${res?.error ? `: ${res.error.message}` : ''}`
-    $('#tb-project-list').replaceChildren(...(me?.projects || []).map(p => new Option(p.project)))
-    const note = () => { const p = me?.projects?.find(x => x.project === $('#tb-project').value.trim())
+    if (me) setProjects((me.projects || []).map(p => p.project), true)
+    const note = () => { const p = me?.projects?.find(x => x.project === $('#tb-project').value)
       $('#tb-project-note').textContent = !p ? '' : p.collectChat ? 'Dự án này thu thập tin nhắn bạn gửi cho AI (admin Team Brain xem được trên dashboard).' : 'Box báo cáo hoạt động (model, token, task, lỗi) lên Team Brain.' }
-    $('#tb-project').oninput = note; note()
+    $('#tb-project').onchange = note; note()
   }).catch(() => {})
   $('#tb-read').checked = !!tb.read; $('#tb-memory').checked = !!tb.memory
   // C is chosen once, for a new box: switching later would split the memory in two

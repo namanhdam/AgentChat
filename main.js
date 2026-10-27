@@ -1690,6 +1690,7 @@ async function executeJob(job) {
       text: runAgent.sessionConfigError || runAgent.permissionConfigError, usage: zeroUsage() }
     else {
       if (!job.kind) await pullMemoryBeforeRun(job.root)
+      if (!job.kind) await identityBeforeRun(job.root)
       result = await core.run(job.root, runAgent, {
       cwd: job.cwd || job.root, workspaceId: job.workspaceId, teamBrain: job.kind === 'push' ? job.teamBrainPush : job.kind ? null : teamBrainFor(job.root),
       runId: job.runId, trackSession: !job.kind, sessionTokenLimit: runAgent.sessionTokenLimit,
@@ -3135,9 +3136,17 @@ const collectsChat = project => knownIdentity()?.projects?.find(p => p.project =
 // a box "linked" to a project reports its activity and gets the push button
 const linkedProject = root => { const { project } = core.projectSettings(root).settings.teamBrain; return project && teamBrainSsh() ? project : null }
 // what one agent run gets (core turns it into CLI flags + a prompt note); null = nothing to add
+// a lead/admin key also gets the progress numbers of its projects (the server checks the role again)
 function teamBrainFor(root) {
   const tb = core.projectSettings(root).settings.teamBrain, args = teamBrainSsh()
-  return args && tb.read ? { command: SSH, args, tools: ['search_team_brain', 'get_project_context', 'read_team_brain_note'], project: tb.project, member: '' } : null
+  const lead = ['lead', 'admin'].includes(knownIdentity()?.role)
+  return args && tb.read ? { command: SSH, args, tools: ['search_team_brain', 'get_project_context', 'read_team_brain_note', ...(lead ? ['project_progress'] : [])], project: tb.project, member: '' } : null
+}
+// the role decides the tools, so know it before a run: cached 10 minutes, not asked again for a minute after a failure
+let identityFailedAt = 0
+async function identityBeforeRun(root) {
+  if (knownIdentity() || !teamBrainFor(root) || Date.now() - identityFailedAt < 60_000) return
+  await teamBrainIdentity().catch(() => { identityFailedAt = Date.now() })
 }
 
 // ---- activity for the project lead: app-side, no AI. Outbox in userData survives restarts and a dead VPN.

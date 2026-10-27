@@ -2422,7 +2422,7 @@ process.stdin.setEncoding('utf8').on('data', d => { buf += d; for (let i; (i = b
   if (m.method === 'tools/list') out(m.id, { tools: [{ name: 'read_project_memory' }, { name: 'write_project_memory' }, { name: 'whoami' }, { name: 'report_activity' }] })
   if (m.method !== 'tools/call') continue
   const s = JSON.parse(fs.readFileSync(f, 'utf8')), a = m.params.arguments
-  if (m.params.name === 'whoami') out(m.id, { structuredContent: { ok: true, member: 'hung', role: 'admin', projects: [{ project: 'demo', collectChat: s.collectChat }] } })
+  if (m.params.name === 'whoami') out(m.id, { structuredContent: { ok: true, member: 'hung', role: s.role || 'admin', projects: [{ project: 'demo', collectChat: s.collectChat }] } })
   else if (m.params.name === 'report_activity') { s.activity.push(...a.events); fs.writeFileSync(f, JSON.stringify(s)); out(m.id, { structuredContent: { ok: true, accepted: a.events.length } }) }
   else if (m.params.name === 'read_project_memory') out(m.id, { structuredContent: { content: s.content, revision: s.revision } })
   else if (a.expectedRevision !== s.revision) out(m.id, { isError: true, content: [{ type: 'text', text: 'Project memory changed (current revision ' + s.revision + ')' }] })
@@ -3881,6 +3881,12 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     await internals.syncMemory(tbRoot)
     assert.ok(!remote().content.includes('- r1') && remote().content === mem(), 'a pruned line is pruned on Team Brain too')
     assert.strictEqual(internals.teamBrainFor(tbRoot).tools.join(), 'search_team_brain,get_project_context,read_team_brain_note')
+    // a lead/admin key also gets project_progress; a member key does not
+    await call('teamBrainIdentity', true)
+    assert.strictEqual(internals.teamBrainFor(tbRoot).tools.join(), 'search_team_brain,get_project_context,read_team_brain_note,project_progress')
+    setRemote({ ...remote(), role: 'member' }); await call('teamBrainIdentity', true)
+    assert.ok(!internals.teamBrainFor(tbRoot).tools.includes('project_progress'))
+    setRemote({ ...remote(), role: 'admin' }); await call('teamBrainIdentity', true)
 
     // a turn: the agent gets the read tools only; the app reports the prompt (secret masked) and the run
     const argsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qa-tb-args-')), 'args.jsonl'), lastArgs = () => JSON.parse(fs.readFileSync(argsFile, 'utf8').trim().split('\n').at(-1))
@@ -3889,7 +3895,7 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     await internals.remindPush(new Date(new Date().setHours(9, 0, 0, 0)))
     await call('send', tbRoot, '@pm xem giúp, token=abcd1234efgh')
     await waitFor('pm trả lời', () => tbText().includes('"text":"đã xem"'))
-    assert.ok(lastArgs().includes('mcp_servers.teambrain.enabled_tools=["search_team_brain","get_project_context","read_team_brain_note"]'))
+    assert.ok(lastArgs().includes('mcp_servers.teambrain.enabled_tools=["search_team_brain","get_project_context","read_team_brain_note","project_progress"]'))
     await waitFor('hoạt động lên Team Brain', async () => { await internals.flushActivity(); return remote().activity.some(e => e.type === 'run') })
     const prompt = remote().activity.find(e => e.type === 'prompt'), run = remote().activity.find(e => e.type === 'run')
     assert.deepStrictEqual([prompt.text, prompt.box, run.agent, run.outcome], ['@pm xem giúp, token=[đã che]', path.basename(tbRoot), 'pm', 'success'])

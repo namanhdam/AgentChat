@@ -859,7 +859,8 @@ function teamBrainCoreChecks() {
   const tbOf = input => core.normalizeProjectSettings({ teamBrain: input }).teamBrain
   assert.deepStrictEqual(tbOf(undefined), { project: '', read: false, memory: false })
   assert.deepStrictEqual(tbOf({ project: ' demo ', member: 'old', write: true, read: true }), { project: 'demo', read: true, memory: false }, 'old member/write fields are dropped')
-  for (const bad of [{ read: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, []])
+  assert.deepStrictEqual(tbOf({ read: true }), { project: '', read: true, memory: false }, 'reading needs no project')
+  for (const bad of [{ memory: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, []])
     assert.throws(() => tbOf(bad), /Team Brain/, JSON.stringify(bad))
   const tb = { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'], tools: ['search_team_brain'], project: 'demo', member: 'bot' }
   const agent = { permissions: { mode: 'edit', allowTools: [] }, allowedCommands: [], teamBrain: tb }

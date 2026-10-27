@@ -941,7 +941,8 @@ $('#gear').onclick = async () => {
     $('#tbx-identity').textContent = me ? `${me.member} · ${me.role}` : `không hỏi được${res?.error ? `: ${res.error.message}` : ''}`
     if (me) setProjects((me.projects || []).map(p => p.project), true)
     const note = () => { const p = me?.projects?.find(x => x.project === $('#tb-project').value)
-      $('#tb-project-note').textContent = !p ? '' : p.collectChat ? 'Dự án này thu thập tin nhắn bạn gửi cho AI (admin Team Brain xem được trên dashboard).' : 'Box báo cáo hoạt động (model, token, task, lỗi) lên Team Brain.' }
+      $('#tb-project-note').textContent = !$('#tb-project').value ? 'Không gắn dự án: box không báo hoạt động, không có nút Đẩy lên Team Brain; bật tra cứu thì agent tra được mọi dự án key mở được.'
+        : !p ? '' : p.collectChat ? 'Dự án này thu thập tin nhắn bạn gửi cho AI (admin Team Brain xem được trên dashboard).' : 'Box báo cáo hoạt động (model, token, task, lỗi) lên Team Brain.' }
     $('#tb-project').onchange = note; note()
   }).catch(() => {})
   $('#tb-read').checked = !!tb.read; $('#tb-memory').checked = !!tb.memory

@@ -862,6 +862,9 @@ function teamBrainCoreChecks() {
   assert.deepStrictEqual(tbOf({ read: true }), { project: '', read: true, memory: false }, 'reading needs no project')
   for (const bad of [{ memory: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, []])
     assert.throws(() => tbOf(bad), /Team Brain/, JSON.stringify(bad))
+  // the repo is public: no internal address or login in what ships, not even as a placeholder
+  for (const file of ['index.html', 'main.js', 'core.js', 'renderer.js', 'preload.js'])
+    assert.ok(!/\b(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b|\bv\d{6}\b/.test(fs.readFileSync(path.join(__dirname, file), 'utf8')), `địa chỉ nội bộ trong ${file}`)
   const tb = { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'], tools: ['search_team_brain'], project: 'demo', member: 'bot' }
   const agent = { permissions: { mode: 'edit', allowTools: [] }, allowedCommands: [], teamBrain: tb }
   const claude = core.CLI.claude.args('hi', null, agent), mcp = JSON.parse(claude[claude.indexOf('--mcp-config') + 1])
@@ -2417,6 +2420,8 @@ async function mainHarness() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-tb-')), bin = path.join(dir, 'fake-ssh')
     fs.writeFileSync(bin, `#!${process.execPath}
 const fs = require('fs'), f = process.env.FAKE_TB_STATE, out = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+fs.appendFileSync(f + '.spawns', 'x')
+if (JSON.parse(fs.readFileSync(f, 'utf8')).dead) { console.error('ssh: connect to host mini.local port 22: No route to host'); process.exit(255) }
 let buf = ''
 process.stdin.setEncoding('utf8').on('data', d => { buf += d; for (let i; (i = buf.indexOf('\\n')) >= 0;) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1)
   if (m.method === 'initialize') out(m.id, { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } })
@@ -3860,6 +3865,8 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     const tbRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tb-'))), mem = () => fs.readFileSync(path.join(tbRoot, '.chat/memory.md'), 'utf8')
     const remote = () => JSON.parse(fs.readFileSync(process.env.FAKE_TB_STATE, 'utf8'))
     const setRemote = s => fs.writeFileSync(process.env.FAKE_TB_STATE, JSON.stringify({ activity: [], collectChat: true, ...s }))
+    const spawns = () => { try { return fs.readFileSync(`${process.env.FAKE_TB_STATE}.spawns`, 'utf8').length } catch { return 0 } }
+    assert.strictEqual(spawns(), 0, 'every scenario above ran with no connection configured: ssh was never started')
     setRemote({ content: '# Remote\n- r1\n', revision: 'r0', n: 0, writes: 0 })
     assert.strictEqual((await call('saveTeamBrainConfig', { host: '-oProxyCommand=x', user: 'u', key: '/k' })).ok, false)
     assert.ok((await call('saveTeamBrainConfig', { host: 'mini.local', user: 'u', key: '/k', member: 'ignored' })).ok)
@@ -3939,6 +3946,55 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     assert.ok((await tbSave({ project: 'demo', read: false, memory: true })).ok, 'A still toggles on a busy box')
     assert.strictEqual(internals.teamBrainFor(tbRoot), null)
     console.log('ok (team brain identity, A/C, activity, push & reminder)')
+
+    const tbBox = async teamBrain => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tb-')))
+      pickPath = root; await call('pick')
+      fs.writeFileSync(path.join(root, '.chat/agents.json'), JSON.stringify([{ name: 'pm', cli: 'codex', role: 'PM' }]))
+      core.trustConfig(root, core.configTrust(root).texts)
+      if (teamBrain) { const c = await call('projectSettings', root); assert.ok((await call('saveProjectSettings', root, { expectedRevision: c.revision, settings: { ...c.settings, teamBrain } })).ok) }
+      return root
+    }
+    const argLines = () => fs.readFileSync(argsFile, 'utf8').trim().split('\n').length
+    const turn = async (root, reply) => {
+      const before = argLines()
+      process.env.FAKE_ARGS_FILE = argsFile; process.env.FAKE_REPLY = JSON.stringify({ pm: reply }); await call('send', root, '@pm xem giúp')
+      await waitFor(`pm trả lời: ${reply}`, () => fs.readFileSync(path.join(root, '.chat/log.jsonl'), 'utf8').includes(`"text":"${reply}"`))
+      assert.ok(argLines() > before, 'the agent CLI really ran')
+    }
+    const errorsFor = root => sent.filter(a => a[0] === 'team-brain-error' && a[1] === root)
+
+    // configured but unreachable (VPN off): the turn runs on the local memory, the user is told, reports wait in the outbox
+    setRemote({ ...remote(), dead: true })
+    assert.strictEqual((await call('teamBrainIdentity', true)).ok, false)
+    const deadRoot = await tbBox({ project: 'demo', read: true, memory: true })
+    fs.appendFileSync(path.join(deadRoot, '.chat/memory.md'), '- dòng trên máy\n')
+    await turn(deadRoot, 'chạy được khi server chết')
+    assert.ok(fs.readFileSync(path.join(deadRoot, '.chat/memory.md'), 'utf8').includes('- dòng trên máy'), 'the local memory is kept')
+    await waitFor('báo mất kết nối', () => errorsFor(deadRoot).some(a => /đang dùng bản trên máy/.test(a[2])))
+    assert.strictEqual((await call('teamBrainStatus', deadRoot)).linked, true, 'the banner still answers')
+    await internals.flushActivity()
+    assert.ok(JSON.parse(fs.readFileSync(path.join(userData, 'teambrain-outbox.json'), 'utf8')).some(item => item.project === 'demo'), 'reports wait for the server')
+    setRemote({ ...remote(), dead: false })
+
+    // the connection removed: boxes work as if Team Brain did not exist, even one set up to use it
+    assert.ok((await call('saveTeamBrainConfig', { host: '', user: '', key: '' })).ok)
+    const started = spawns(), plainRoot = await tbBox(null), linkedRoot = await tbBox({ project: 'demo', read: true, memory: true })
+    for (const root of [plainRoot, linkedRoot, deadRoot]) {
+      await turn(root, `chạy được khi không có MCP ${path.basename(root)}`)
+      const args = lastArgs().join(' ')
+      const leaked = args.match(/.{0,120}(?:teambrain|mcp_servers|Team Brain).{0,120}/)?.[0]
+      assert.ok(!leaked, `no MCP flags and no Team Brain note in the prompt (${path.basename(root)}): ${leaked}`)
+      assert.deepStrictEqual(await call('teamBrainStatus', root), { ok: true, linked: false })
+      assert.ok(!(await call('needs', root)).items.some(item => item.kind === 'push'), 'no reminder to push')
+      assert.match((await call('pushTeamBrain', root)).error.message, /chưa gắn/)
+      assert.strictEqual(internals.teamBrainFor(root), null)
+    }
+    assert.strictEqual(errorsFor(plainRoot).length + errorsFor(linkedRoot).length, 0, 'no error banner')
+    await internals.remindPush(new Date(new Date().setHours(23, 0, 0, 0)))
+    assert.ok(![plainRoot, linkedRoot].some(root => sent.some(a => a[0] === 'team-brain-remind' && a[1] === root)))
+    assert.strictEqual(spawns(), started, 'ssh is never started')
+    console.log('ok (no Team Brain: unreachable server, connection removed)')
   }
   console.log('ok (main harness end)') // mainChecks requires this line: a hung await empties the event loop and exits 0 silently
 }

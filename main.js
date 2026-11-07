@@ -3256,7 +3256,7 @@ function syncMemory(root) {
 }
 async function syncMemoryNow(root) {
   const { project, memory } = core.projectSettings(root).settings.teamBrain
-  if (!memory) return
+  if (!memory || !teamBrainSsh()) return // no connection on this machine: memory.md is simply local, not an error
   const key = `${root}\0${core.chatName(root)}`, file = core.chat(root, 'memory.md')
   let states = {}
   try { states = JSON.parse(fs.readFileSync(memoryStateFile(), 'utf8')) || {} } catch {}

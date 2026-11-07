@@ -927,13 +927,12 @@ $('#gear').onclick = async () => {
   $('#tbx-identity').textContent = tbCfg?.host ? 'đang hỏi Team Brain…' : '—'
   $('#tbx-edit').onclick = () => openAppSettings('mcp')
   // a list, not a text box with suggestions: suggestions hide every project not matching what the box already has
-  const setProjects = (names, known) => {
-    const current = $('#tb-project').value || tb.project || ''
+  const setProjects = (names, known, current = $('#tb-project').value) => {
     $('#tb-project').replaceChildren(new Option('— không gắn —', ''), ...[...new Set([...names, ...(current ? [current] : [])])]
       .map(p => new Option(known && !names.includes(p) ? `${p} (server không còn thấy)` : p, p)))
     $('#tb-project').value = current
   }
-  setProjects([], false); $('#tb-project-note').textContent = ''
+  setProjects([], false, tb.project || ''); $('#tb-project-note').textContent = ''
   // who the key is and which projects it may open: asked fresh (a project made on the dashboard a minute ago shows up),
   // in the background so the dialog opens at once
   if (tbCfg?.host) api.teamBrainIdentity(true).then(res => {

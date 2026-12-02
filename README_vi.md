@@ -108,7 +108,7 @@ CLI của agent ở chế độ không tương tác (`claude -p`, `codex exec`, 
 ## Cần có
 
 - **Node.js** và **npm**, để chạy từ mã nguồn.
-- Ít nhất một CLI lập trình đã cài và đăng nhập:
+- Ít nhất một CLI lập trình đã cài (đăng nhập được ngay trong app):
   - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
   - [Codex CLI](https://github.com/openai/codex) (`codex`)
   - Antigravity CLI (`agy`)
@@ -125,6 +125,9 @@ npm start
 
 1. Mở **Cài đặt** ở cuối sidebar. Mục **Agent** cho biết app tìm thấy `claude`, `codex`, `agy` ở đâu, phiên bản nào
    và từng tài khoản đã đăng nhập chưa. Bấm **Quét** để tìm lại, hoặc **Thêm thủ công…** để chọn file chạy app chưa thấy.
+   **Thêm tài khoản** đăng nhập tài khoản Claude hoặc Codex bằng lệnh đăng nhập của chính CLI: gói Claude hoặc Anthropic
+   Console, tài khoản ChatGPT (trong trình duyệt hoặc bằng mã thiết bị), hoặc API key OpenAI. CLI tự giữ thông tin đăng
+   nhập (Keychain trên macOS, file trong thư mục tài khoản trên Windows và Linux); app không giữ.
 2. Bấm **+** ở sidebar và chọn folder dự án. App tạo thư mục `.chat/` trong folder đó.
 3. Mở **Cài đặt nhóm** (⌘,) để thêm agent. Đặt tên, chọn CLI, ghi vai trò và phạm vi file cho từng agent.
 4. Gửi tin nhắn, ví dụ `@pm lên kế hoạch trang đăng nhập`.
@@ -149,7 +152,14 @@ nhận cấu hình mới trước khi chạy lượt tiếp theo.
 | `timeoutMinutes` | Thời gian tối đa cho mỗi lượt (mặc định: 30). |
 
 **Nhiều tài khoản.** `claude2` chạy Claude Code với `CLAUDE_CONFIG_DIR=~/.claude2`, còn `codex2` chạy Codex với
-`CODEX_HOME=~/.codex2`. Đăng nhập vào mỗi thư mục một lần; các agent ở tài khoản khác nhau không dùng chung quota.
+`CODEX_HOME=~/.codex2` (`~` là thư mục người dùng, trên Windows là `%USERPROFILE%`). App tự đặt các biến này cho từng
+lượt, bạn không cần đặt: **Thêm tài khoản** trong Cài đặt › Agent tạo thư mục kế tiếp và đăng nhập vào đó. Các thư mục
+này dùng chung với `claude` và `codex` trong terminal. Các agent ở tài khoản khác nhau không dùng chung quota.
+
+**API key.** Nếu môi trường có `ANTHROPIC_API_KEY` (hay gặp trên Windows, nơi app nhận biến môi trường của người dùng),
+Claude Code dùng key đó thay cho gói đã đăng nhập. App chạy tài khoản Claude có đăng nhập riêng mà không kèm key đó, chỉ
+dùng key cho tài khoản chưa đăng nhập; Cài đặt › Agent ghi rõ mỗi tài khoản đang dùng cách nào. Codex không đọc key từ
+biến môi trường: hãy thêm key thành một tài khoản bằng **Thêm tài khoản › API key OpenAI**.
 
 **Cài đặt dự án**, cũng nằm trong Cài đặt nhóm:
 

@@ -108,7 +108,7 @@ into the chat. The reply is posted as a message, and any `@mentions` in it start
 ## Requirements
 
 - **Node.js** and **npm**, to run from source.
-- At least one coding CLI, installed and signed in:
+- At least one coding CLI, installed (you can sign in from the app):
   - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
   - [Codex CLI](https://github.com/openai/codex) (`codex`)
   - Antigravity CLI (`agy`)
@@ -125,7 +125,9 @@ npm start
 
 1. Open **Settings** at the bottom of the sidebar. In its **Agent** section the app shows where it found `claude`, `codex`
    and `agy`, their versions and whether each account is signed in. Click **Scan** to look again, or **Add manually…**
-   to pick an executable it missed.
+   to pick an executable it missed. **Add account** signs a Claude or Codex account in through the CLI's own login: a
+   Claude plan or the Anthropic Console, a ChatGPT account (in the browser or with a device code) or an OpenAI API key.
+   The CLI keeps the credentials (Keychain on macOS, a file in the account folder on Windows and Linux); the app doesn't.
 2. Click **+** in the sidebar and pick a project folder. The app creates a `.chat/` folder inside it.
 3. Open **Team settings** (⌘,) to add agents. Give each one a name, a CLI, a role and a file scope.
 4. Send a message, for example `@pm plan a login page`.
@@ -150,7 +152,14 @@ the app asks you to confirm the new configuration before the next turn runs.
 | `timeoutMinutes` | Time limit per turn (default: 30). |
 
 **Multiple accounts.** `claude2` runs Claude Code with `CLAUDE_CONFIG_DIR=~/.claude2`, and `codex2` runs Codex with
-`CODEX_HOME=~/.codex2`. Sign in to each folder once, and agents on different accounts don't share quota.
+`CODEX_HOME=~/.codex2` (`~` is your home folder, `%USERPROFILE%` on Windows). The app sets these variables for each turn,
+so you never set them yourself: **Add account** in Settings › Agent creates the next folder and signs it in. The same
+folders work with `claude` and `codex` in a terminal. Agents on different accounts don't share quota.
+
+**API keys.** If `ANTHROPIC_API_KEY` is set in your environment (common on Windows, where apps get your user variables),
+Claude Code uses it instead of a signed-in plan. The app runs a Claude account that has its own login without that key,
+and uses the key only for accounts with no login; Settings › Agent shows which one each account uses. Codex doesn't read
+a key from the environment: add it as an account with **Add account › OpenAI API key**.
 
 **Project settings**, also in Team settings:
 

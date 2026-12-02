@@ -4237,35 +4237,118 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     assert.strictEqual(spawns(), started, 'ssh is never started')
     console.log('ok (no Team Brain: unreachable server, connection removed)')
   }
+  { // Cài đặt › Agent sign-in: a new account gets the next folder; an API key goes to the CLI's stdin and stays out of the
+    // app; output (a link, a code) reaches the page and the page's answer reaches stdin; a sign-in that ends signed out
+    // removes only a folder it made; sign-out runs the CLI's own command
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }, home = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-signin-home-'))
+    const sbin = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-signin-bin-'))
+    const codex = fakeCli(sbin, 'codex', `const fs = require('fs'), key = require('path').join(process.env.CODEX_HOME, 'key')
+if (!fs.existsSync(process.env.CODEX_HOME)) { console.error('no CODEX_HOME'); process.exit(2) }
+if (a === '--version') console.log('codex-cli 1.0')
+if (a === 'login --with-api-key') { const k = fs.readFileSync(0, 'utf8').trim(); if (k === 'sk-bad-0000') { console.error('rejected'); process.exit(1) } fs.writeFileSync(key, k); console.log('API key saved') }
+if (a === 'login --device-auth') { console.log('Open https://auth.example/device and enter ABCD-1234'); process.stdin.once('data', d => { if (String(d).trim() === 'ok') fs.writeFileSync(key, 'device'); process.exit(0) }) }
+if (a === 'login status') { if (fs.existsSync(key)) console.log('API key configured - sk-***'); else { console.log('Not logged in'); process.exit(1) } }
+if (a === 'logout') { fs.rmSync(key, { force: true }); console.log('Successfully logged out') }`)
+    process.env.HOME = process.env.USERPROFILE = home
+    fs.mkdirSync(path.join(home, '.codex'))
+    core.setCliPaths({ codex })
+    const done = (name, from) => waitFor(`sign-in ${name}`, () => sent.slice(from).find(([ch, n, u]) => ch === 'signIn' && n === name && u.done)?.[2])
+    windowDestroyed = false // the T57 case closed the window: sign-in output only goes to a live page
+    try {
+      for (const bad of [['codex', null, 'apikey', 'short'], ['agy', null, 'chatgpt'], ['codex', '../x', 'apikey', 'sk-test-0001'], ['codex', 'claude2', 'apikey', 'sk-test-0001'], ['codex', null, 'logout']])
+        assert.strictEqual((await call('signIn', ...bad)).ok, false, JSON.stringify(bad))
+      let from = sent.length
+      assert.deepStrictEqual(await call('signIn', 'codex', null, 'apikey', ' sk-test-0001 '), { ok: true, name: 'codex2' })
+      assert.deepStrictEqual(await done('codex2', from), { done: true, ok: true, error: null })
+      assert.strictEqual(fs.readFileSync(path.join(home, '.codex2', 'key'), 'utf8'), 'sk-test-0001')
+      const appFiles = fs.readdirSync(userData, { recursive: true }).map(f => path.join(userData, f)).filter(f => fs.statSync(f).isFile())
+      assert.ok(!JSON.stringify(sent).includes('sk-test-0001') && !appFiles.some(f => fs.readFileSync(f, 'utf8').includes('sk-test-0001')), 'API key không được tới trang hay userData')
+      from = sent.length
+      assert.deepStrictEqual(await call('signIn', 'codex', null, 'apikey', 'sk-bad-0000'), { ok: true, name: 'codex3' })
+      assert.strictEqual((await done('codex3', from)).ok, false)
+      assert.ok(!fs.existsSync(path.join(home, '.codex3')), 'thư mục do lần đăng nhập hỏng tạo ra phải bị xoá')
+      from = sent.length
+      assert.deepStrictEqual(await call('signIn', 'codex', 'codex', 'device'), { ok: true, name: 'codex' })
+      assert.strictEqual((await call('signIn', 'codex', 'codex', 'device')).ok, false) // one sign-in per account at a time
+      await waitFor('device code shown', () => sent.slice(from).some(([ch, n, u]) => ch === 'signIn' && n === 'codex' && /auth\.example\/device/.test(u.text || '')))
+      assert.strictEqual(await call('signInInput', 'codex', 'ok\n'), true)
+      assert.strictEqual((await done('codex', from)).ok, true)
+      from = sent.length
+      assert.strictEqual((await call('signIn', 'codex', null, 'device')).name, 'codex3')
+      await waitFor('device code shown', () => sent.slice(from).some(([ch, n, u]) => ch === 'signIn' && n === 'codex3' && u.text))
+      await call('signInCancel', 'codex3')
+      assert.strictEqual((await done('codex3', from)).ok, false)
+      assert.deepStrictEqual([fs.existsSync(path.join(home, '.codex3')), fs.existsSync(path.join(home, '.codex'))], [false, true]) // never a folder it didn't make
+      assert.deepStrictEqual(await call('signOut', 'codex2'), { ok: true, account: { ok: false, error: 'Chưa đăng nhập' } })
+      assert.deepStrictEqual([fs.existsSync(path.join(home, '.codex2', 'key')), (await call('signOut', 'agy')).ok], [false, false])
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+      core.setCliPaths({}); windowDestroyed = true
+    }
+    console.log('ok (sign-in: next folder, API key over stdin only, link and code, cancel, failed sign-in cleanup, sign-out)')
+  }
   console.log('ok (main harness end)') // mainChecks requires this line: a hung await empties the event loop and exits 0 silently
 }
+// A fake CLI that runs the same on every OS: a script with a node shebang, or on Windows an npm-style .cmd shim, which
+// spawnCli runs through node as it does a real npm install. Returns the file a scan finds (the path to set in Cài đặt).
+function fakeCli(dir, name, body) {
+  const js = `const a = process.argv.slice(2).join(' ')\n${body}`
+  if (process.platform !== 'win32') { const file = path.join(dir, name); fs.writeFileSync(file, `#!${process.execPath}\n${js}`, { mode: 0o755 }); return file }
+  fs.writeFileSync(path.join(dir, name + '.js'), js)
+  const file = path.join(dir, name + '.cmd')
+  fs.writeFileSync(file, `@"%~dp0\\${name}.js" %*\r\n`)
+  return file
+}
 // Cài đặt › CLI Agent: a scan lists each real file once, PATH first and executables only; a check reads the version and
-// each account's login through the picked file; a turn whose file is gone points to the setting
+// each account's login through the picked file; a turn whose file is gone points to the setting. ANTHROPIC_API_KEY in the
+// environment stands in only for a claude account with no login of its own: one signed in runs without it.
 async function cliPathChecks() {
   const a = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-a-')), b = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-b-'))
-  const fake = (d, name, body) => fs.writeFileSync(path.join(d, name), `#!${process.execPath}\nconst a = process.argv.slice(2).join(' ')\n${body}`, { mode: 0o755 })
-  fake(a, 'claude', `if (a === '--version') console.log('9.9.9 (Claude Code)')
-if (a === 'auth status') { console.log(JSON.stringify({ loggedIn: !process.env.CLAUDE_CONFIG_DIR, email: 'me@x' })); process.exit(process.env.CLAUDE_CONFIG_DIR ? 1 : 0) }`)
-  fs.symlinkSync(path.join(a, 'claude'), path.join(b, 'claude'))
-  fake(b, 'codex', `if (a === '--version') console.log('codex-cli 1.0')
-if (a === 'login status') { const ok = require('path').basename(process.env.CODEX_HOME) === '.codex'; console.log(ok ? 'Logged in using ChatGPT' : 'Not logged in'); process.exit(ok ? 0 : 1) }`)
+  const claude = fakeCli(a, 'claude', `if (a === '--version') console.log('9.9.9 (Claude Code)')
+if (a === 'auth status') { // like the real one: the key in the environment wins over the folder's login
+  if (process.env.ANTHROPIC_API_KEY) { console.log(JSON.stringify({ loggedIn: true, authMethod: 'api_key' })); process.exit(0) }
+  const own = !process.env.CLAUDE_CONFIG_DIR
+  console.log(JSON.stringify(own ? { loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max', email: 'me@x' } : { loggedIn: false, authMethod: 'none' })); process.exit(own ? 0 : 1) }`)
+  const linked = process.platform !== 'win32' && (fs.symlinkSync(claude, path.join(b, 'claude')), true) // Windows: symlinks need admin rights
+  const codex = fakeCli(b, 'codex', `if (a === '--version') console.log('codex-cli 1.0')
+if (a === 'login status') { const name = require('path').basename(process.env.CODEX_HOME)
+  console.log(name === '.codex' ? 'Logged in using ChatGPT' : name === '.codex3' ? 'Some warning\\nAPI key configured - sk-t***' : 'Not logged in'); process.exit(name === '.codex2' ? 1 : 0) }`)
   fs.writeFileSync(path.join(b, 'agy'), 'not executable')
   const found = core.findClis({ PATH: [a, b].join(path.delimiter) })
-  assert.deepStrictEqual([found.claude[0], found.codex[0], found.claude.includes(path.join(b, 'claude')), found.agy.includes(path.join(b, 'agy'))],
-    [path.join(a, 'claude'), path.join(b, 'codex'), false, false])
-  core.setCliPaths({ claude: path.join(b, 'claude'), codex: path.join(b, 'codex'), agy: path.join(a, 'gone'), extra: '/x', bad: 'relative' })
-  assert.deepStrictEqual([core.account('claude2').file, core.account('agy').file], [path.join(b, 'claude'), path.join(a, 'gone')])
+  const ours = list => list.filter(f => [a, b].includes(path.dirname(f))) // the scan also finds this machine's real CLIs
+  assert.deepStrictEqual([found.claude[0], found.codex[0], ours(found.claude).length, ours(found.agy).length], [claude, codex, 1, 0])
+  const picked = linked ? path.join(b, 'claude') : claude
+  core.setCliPaths({ claude: picked, codex, agy: path.join(a, 'gone'), extra: '/x', bad: 'relative' })
+  assert.deepStrictEqual([core.account('claude2').file, core.account('agy').file], [picked, path.join(a, 'gone')])
   try {
-    const r = await core.checkClis(['claude', 'claude2', 'codex', 'codex2', 'agy'])
-    assert.deepStrictEqual(r.bins.claude, { file: path.join(b, 'claude'), version: '9.9.9 (Claude Code)' })
+    const r = await core.checkClis(['claude', 'claude2', 'codex', 'codex2', 'codex3', 'agy'])
+    assert.deepStrictEqual(r.bins.claude, { file: picked, version: '9.9.9 (Claude Code)' })
     assert.deepStrictEqual([r.bins.codex.version, r.bins.agy.error], ['codex-cli 1.0', 'Không tìm thấy file chạy'])
-    assert.deepStrictEqual(r.accounts, { claude: { ok: true, detail: 'me@x' }, claude2: { ok: false, error: 'Chưa đăng nhập' },
-      codex: { ok: true, detail: 'Logged in using ChatGPT' }, codex2: { ok: false, error: 'Chưa đăng nhập' }, agy: { ok: false, error: 'Không tìm thấy file chạy' } })
+    assert.deepStrictEqual(r.accounts, { claude: { ok: true, detail: 'Claude Max · me@x' }, claude2: { ok: false, error: 'Chưa đăng nhập' },
+      codex: { ok: true, detail: 'Logged in using ChatGPT' }, codex2: { ok: false, error: 'Chưa đăng nhập' }, codex3: { ok: true, detail: 'API key configured - sk-t***' },
+      agy: { ok: false, error: 'Không tìm thấy file chạy' } })
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-qa'
+    try {
+      assert.deepStrictEqual((await core.checkClis(['claude', 'claude2'])).accounts, { claude: { ok: true, detail: 'Claude Max · me@x' },
+        claude2: { ok: true, own: false, detail: 'API key từ biến môi trường ANTHROPIC_API_KEY' } })
+      assert.deepStrictEqual([core.account('claude').env.ANTHROPIC_API_KEY, core.account('claude2').env.ANTHROPIC_API_KEY], [undefined, 'sk-ant-qa'])
+    } finally { delete process.env.ANTHROPIC_API_KEY }
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-cli-path-')); core.init(d)
     const p = await core.run(d, core.normalizeTeam(d, [{ name: 'qa', cli: 'agy', role: 'QA' }])[0])
     assert.ok(p.outcome === 'error' && p.text.includes('Cài đặt › Agent'), p.text)
   } finally { core.setCliPaths({}) }
   assert.strictEqual(core.account('claude').file, 'claude') // unset → by name on PATH, as before
+  // a new account's folder: the plain one while there is none, then 2, 3…; only claude and codex sign in from the app
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }, home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-home-'))
+  process.env.HOME = process.env.USERPROFILE = home
+  try {
+    const next = () => ['claude', 'codex', 'agy'].map(core.nextAccount)
+    assert.deepStrictEqual(next(), ['claude', 'codex', null])
+    fs.mkdirSync(path.join(home, '.codex')); fs.mkdirSync(path.join(home, '.codex3')); fs.mkdirSync(path.join(home, '.claude'))
+    assert.deepStrictEqual(next(), ['claude2', 'codex2', null])
+    assert.deepStrictEqual([core.signInArgs('codex', 'apikey'), core.signInArgs('claude', 'console'), core.signInArgs('agy', 'chatgpt'), core.signInArgs('codex', 'toString')],
+      [['login', '--with-api-key'], ['auth', 'login', '--console'], null, null])
+  } finally { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v }
   console.log('ok (cli paths)')
 }
 

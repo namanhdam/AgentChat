@@ -4826,8 +4826,12 @@ function renderClis() {
     row.append(head, where, ...cliState.accounts.filter(name => cliOf(name) === bin).map(name => {
       const r = !checking && cliResult.accounts[name], line = el('div', 'cli-account' + (r ? r.ok ? ' good' : ' bad' : ''))
       line.append(icon(r ? r.ok ? 'check' : 'close' : 'refresh', 'lead'), el('b', '', name), r ? r.ok ? r.detail : r.error : tr('chưa kiểm tra'))
+      // own: false = no login of its own (ANTHROPIC_API_KEY of the system): nothing to sign out of
+      if (r && SIGN_IN_METHODS[bin] && !signIn) line.append(r.ok ? r.own === false ? '' : smallButton(tr('Đăng xuất'), () => signOut(name))
+        : smallButton(tr('Đăng nhập'), () => openSignIn(bin, name)))
       return line
     }))
+    if (SIGN_IN_METHODS[bin]) row.append(signIn?.bin === bin ? signIn.el : smallButton(tr('Thêm tài khoản'), () => openSignIn(bin, null), 'cli-add'))
     return row
   }))
 }
@@ -4848,6 +4852,99 @@ async function setCliPath(bin, file) {
   const r = await api.setCliPath(bin, file)
   if (!r.ok) { showToast(r.error?.message || tr('Không lưu được đường dẫn')); renderClis(); return }
   cliState = r; checkClis(bin)
+}
+// Sign-in, one at a time, through the CLI's own command (main runs it with the account's folder). signIn = { bin, name, stage,
+// el, pre, links, out }: name null until main names a new account's folder; stage choose → key (API key) → running. The
+// panel element survives renderClis, so a code being typed isn't lost while output streams in.
+const SIGN_IN_METHODS = {
+  claude: [['claude.ai', N_('Gói Claude (Pro, Max)')], ['console', N_('Anthropic Console (tính tiền API)')]],
+  codex: [['chatgpt', N_('Tài khoản ChatGPT')], ['device', N_('ChatGPT bằng mã thiết bị')], ['apikey', N_('API key OpenAI')]],
+}
+const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g
+const signInLogs = new Map() // account name → { out, done }: output can arrive before the page learns a new account's name
+let signIn = null
+function smallButton(label, onclick, cls = '') {
+  const b = el('button', 'box press btn sm ' + cls, label)
+  b.type = 'button'; b.onclick = onclick
+  return b
+}
+function openSignIn(bin, name) { signIn = null; showSignIn({ bin, name, stage: 'choose', out: '' }) }
+function showSignIn(state) {
+  signIn = state && { ...signIn, ...state }
+  if (signIn) signIn.el = signInPanel(signIn)
+  renderClis()
+}
+function signInPanel(s) {
+  const box = el('div', 'cli-signin'), actions = el('div', 'cli-actions')
+  box.append(el('b', '', s.name ? tr('Đăng nhập {name}', { name: s.name }) : tr('Thêm tài khoản {bin}', { bin: s.bin })))
+  if (s.stage === 'choose') {
+    box.append(el('small', '', tr('Mỗi tài khoản là một thư mục riêng (~/.{bin}, ~/.{bin}2…), dùng chung với {bin} trong terminal.', { bin: s.bin })))
+    for (const [method, label] of SIGN_IN_METHODS[s.bin]) actions.append(smallButton(tr(label), () => method === 'apikey' ? showSignIn({ stage: 'key' }) : startSignIn(method)))
+  } else if (s.stage === 'key') {
+    const input = el('input', 'f')
+    input.type = 'password'; input.autocomplete = 'off'; input.spellcheck = false; input.placeholder = 'sk-…'
+    input.setAttribute('aria-label', tr('API key OpenAI'))
+    const save = () => startSignIn('apikey', input.value)
+    input.onkeydown = e => { if (e.key === 'Enter') save() }
+    box.append(el('small', '', tr('Codex giữ key (Keychain trên macOS, file trong thư mục tài khoản ở nơi khác); app không lưu.')), input)
+    actions.append(smallButton(tr('Lưu'), save, 'primary'))
+    setTimeout(() => input.focus())
+  } else {
+    s.pre = el('pre', 'cli-signin-out'); s.links = el('div', 'cli-actions')
+    const input = el('input', 'f')
+    input.autocomplete = 'off'; input.spellcheck = false; input.placeholder = tr('Mã CLI hỏi, nếu có')
+    const send = async () => { if (s.name && input.value.trim() && await api.signInInput(s.name, input.value.trim())) input.value = '' }
+    input.onkeydown = e => { if (e.key === 'Enter') send() }
+    const reply = el('div', 'cli-path'); reply.append(input, smallButton(tr('Gửi'), send))
+    box.append(el('small', '', tr('Làm theo hướng dẫn của CLI bên dưới, thường là đăng nhập trong trình duyệt vừa mở.')), s.pre, s.links, reply)
+    fillSignIn(s)
+  }
+  actions.append(smallButton(tr('Huỷ'), () => s.stage === 'running' ? s.name && api.signInCancel(s.name) : showSignIn(null)))
+  box.append(actions)
+  return box
+}
+function fillSignIn(s) {
+  s.pre.textContent = s.out || tr('Đang chờ CLI…')
+  s.pre.scrollTop = s.pre.scrollHeight
+  const urls = [...new Set((s.out.match(/https?:\/\/[^\s"'<>)\]]+/g) || []).map(url => url.replace(/[.,;:]+$/, '')))].slice(0, 3) // not a sentence's full stop
+  s.links.replaceChildren(...urls.map(url => {
+    const b = smallButton(tr('Mở {host}', { host: new URL(url).host }), () => api.openLink(null, url).catch(e => showToast(e.message.replace(/^.*?Error: /, ''))))
+    b.title = url
+    return b
+  }))
+}
+async function startSignIn(method, key = null) {
+  const { bin, name } = signIn
+  showSignIn({ stage: 'running', out: '' })
+  const res = await api.signIn(bin, name, method, key)
+  if (!signIn) return
+  if (!res.ok) { showToast(res.error?.message || tr('Không đăng nhập được')); showSignIn({ stage: method === 'apikey' ? 'key' : 'choose' }); return }
+  signIn.name = res.name
+  signInUpdate()
+}
+function signInUpdate() {
+  const s = signIn, log = s && signInLogs.get(s.name)
+  if (!log) return
+  s.out = log.out
+  if (s.pre) fillSignIn(s)
+  if (!log.done) return
+  signInLogs.delete(s.name)
+  const { ok, error } = log.done
+  showSignIn(null)
+  showToast(ok ? tr('Đã đăng nhập {name}', { name: s.name }) : tr('Chưa đăng nhập được {name}: {error}', { name: s.name, error: error || tr('CLI đã dừng') }))
+  scanClis() // a new folder is a new account in the list
+}
+api.on('signIn', (name, update) => {
+  const log = signInLogs.get(name) || { out: '' }
+  if (update.text) log.out = (log.out + update.text.replace(ANSI, '')).slice(-4000)
+  if (update.done) log.done = update
+  signInLogs.set(name, log)
+  if (signIn?.name === name) signInUpdate()
+})
+async function signOut(name) {
+  const res = await api.signOut(name)
+  showToast(res.ok ? tr('Đã đăng xuất {name}', { name }) : res.error?.message || tr('Không đăng xuất được'))
+  checkClis(cliOf(name))
 }
 let cliScan = null
 const scanClis = () => cliScan ??= api.cliSettings().then(state => { cliState = state; checkClis() }).finally(() => { cliScan = null })

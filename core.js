@@ -459,9 +459,43 @@ function account(name) {
   if (!bin || (bin === 'agy' && n)) return null
   const env = { ...process.env }, home = path.join(os.homedir(), '.' + bin + n)
   if (bin === 'codex') env.CODEX_HOME = home
-  if (bin === 'claude') { if (n) env.CLAUDE_CONFIG_DIR = home; else delete env.CLAUDE_CONFIG_DIR }
+  if (bin === 'claude') { if (n) env.CLAUDE_CONFIG_DIR = home; else delete env.CLAUDE_CONFIG_DIR; if (ownLogins.get(name)) delete env.ANTHROPIC_API_KEY }
   return { bin, env, home, file: cliFiles[bin] || bin }
 }
+// ANTHROPIC_API_KEY in the environment beats a claude account's own login, so every turn would bill the API (a Windows app
+// gets the user's variables; a macOS app opened from Finder rarely has it). An account signed in on its own (subscription or
+// Console) runs without the key; one with no login of its own keeps using it. Known from `auth status` asked without the
+// key (~0.1 s), before each turn while the key is set.
+const ownLogins = new Map() // claude account name → signed in on its own
+async function claudeStatus(name) {
+  const acc = account(name), env = { ...acc.env }
+  delete env.ANTHROPIC_API_KEY
+  const r = await cliOutput(acc.file, ['auth', 'status'], env, 30000)
+  let j = null
+  try { j = r.error ? null : JSON.parse(r.out) } catch {}
+  ownLogins.set(name, !!j?.loggedIn)
+  return { r, j }
+}
+const knowOwnLogin = async name => { if (process.env.ANTHROPIC_API_KEY && account(name)?.bin === 'claude') await claudeStatus(name) }
+const claudeLabel = j => [j.authMethod === 'claude.ai' ? `Claude ${String(j.subscriptionType || '').replace(/^./, c => c.toUpperCase())}`.trim()
+  : j.authMethod && j.authMethod !== 'none' ? j.authMethod : null, j.email].filter(Boolean).join(' · ') || tr('đã đăng nhập')
+
+// The folder a new account gets: ~/.claude while there is none, else ~/.claude2, ~/.claude3… (the alias naming above)
+function nextAccount(bin) {
+  if (bin !== 'claude' && bin !== 'codex') return null
+  const taken = n => fs.existsSync(path.join(os.homedir(), `.${bin}${n}`))
+  if (!taken('')) return bin
+  let n = 2
+  while (taken(n)) n++
+  return bin + n
+}
+// Sign-in and sign-out through the CLI's own commands, with the account's folder like a turn. The CLI keeps what it gets
+// (Keychain on macOS, a file in the folder elsewhere): the app never holds a token. agy has no such command.
+const SIGN_IN = {
+  claude: { 'claude.ai': ['auth', 'login', '--claudeai'], console: ['auth', 'login', '--console'], logout: ['auth', 'logout'] },
+  codex: { chatgpt: ['login'], device: ['login', '--device-auth'], apikey: ['login', '--with-api-key'], logout: ['logout'] },
+}
+const signInArgs = (bin, method) => Object.hasOwn(SIGN_IN, bin) && Object.hasOwn(SIGN_IN[bin], method) ? SIGN_IN[bin][method] : null
 
 // ---- existing CLI sessions of a project folder, so an agent can adopt one ----
 // async + one file at a time: runs on Electron's main thread, and hundreds of open handles at once could hit EMFILE
@@ -498,7 +532,7 @@ const LISTERS = {
     for (const { file, mtime } of files.slice(0, 400)) { // ponytail: only the 400 most recently used rollouts are scanned
       const lines = jsonLines(await head(file, 262144)) // developer instructions come before the first prompt
       const meta = lines.find(l => l.type === 'session_meta')?.payload
-      if (meta?.cwd !== dir) continue
+      if (!meta?.cwd || foldCase(path.resolve(meta.cwd)) !== foldCase(path.resolve(dir))) continue
       const title = names[meta.id] || firstPrompt(lines.filter(l => l.payload?.role === 'user').map(l => textOf(l.payload.content)))
       out.push({ id: meta.id, title, at: mtime.toISOString() })
       if (out.length === 25) break // most recently used first; cliSessions shows 25
@@ -508,16 +542,19 @@ const LISTERS = {
   async agy(acc, dir) {
     const db = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversation_summaries.db')
     if (!fs.existsSync(db)) return []
-    const uri = JSON.stringify(pathToFileURL(dir).href).replace(/'/g, "''")
     // Any read-only open of this WAL db fails (CANTOPEN) while its -shm is absent, and a read-write open would
-    // create files in agy's dir. Query a throwaway copy instead (db + pending -wal).
+    // create files in agy's dir. Query a throwaway copy instead (db + pending -wal), with the sqlite built into Node:
+    // Windows has no sqlite3 program.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-db-')), copy = path.join(tmp, 'c.db')
     try {
       fs.copyFileSync(db, copy)
       if (fs.existsSync(db + '-wal')) fs.copyFileSync(db + '-wal', copy + '-wal')
-      const { stdout } = await promisify(execFile)('sqlite3', ['-json', copy,
-        `select conversation_id id, title, last_modified_time at from conversation_summaries where instr(workspace_uris, '${uri}') > 0`])
-      return stdout.trim() ? JSON.parse(stdout).map(r => ({ ...r, at: new Date(r.at.replace(' ', 'T').replace(/\.\d+/, '')).toISOString() })) : []
+      const conn = new (require('node:sqlite').DatabaseSync)(copy)
+      try {
+        // workspace_uris is a JSON list: the quoted URI matches this folder only, not a sibling that starts the same
+        return conn.prepare('select conversation_id id, title, last_modified_time at from conversation_summaries where instr(workspace_uris, ?) > 0')
+          .all(JSON.stringify(pathToFileURL(dir).href)).map(r => ({ id: r.id, title: r.title, at: new Date(String(r.at).replace(' ', 'T').replace(/\.\d+/, '')).toISOString() }))
+      } finally { conn.close() }
     } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
   },
 }
@@ -554,14 +591,20 @@ function setCliPaths(map) {
   delete agyModels.list // another agy may list other models
 }
 
-// Where installers put the CLIs besides PATH, which an app opened from Finder may lack: npm prefixes, Homebrew, nvm, bun…
+// Where installers put the CLIs besides PATH, which an app opened from Finder may lack. Every OS: ~/.local/bin (Claude's own
+// installer, on Windows too), npm prefixes, bun, Volta, Yarn. Windows: npm's %APPDATA%\npm, WinGet links, pnpm, Volta, Scoop,
+// nvm-windows, Node's folder. macOS: Homebrew, pnpm. Linux: Linuxbrew, snap, pnpm. macOS/Linux: nvm.
 function cliDirs(env) {
-  const home = os.homedir(), nvm = path.join(home, '.nvm', 'versions', 'node')
+  const home = os.homedir(), nvm = path.join(home, '.nvm', 'versions', 'node'), local = env.LOCALAPPDATA
   let versions = []
-  try { versions = fs.readdirSync(nvm).sort().reverse().map(v => path.join(nvm, v, 'bin')) } catch {}
+  try { if (!isWin) versions = fs.readdirSync(nvm).sort().reverse().map(v => path.join(nvm, v, 'bin')) } catch {}
+  const own = isWin ? [env.APPDATA && path.join(env.APPDATA, 'npm'), local && path.join(local, 'Microsoft', 'WinGet', 'Links'), local && path.join(local, 'pnpm'),
+      local && path.join(local, 'Volta', 'bin'), path.join(home, 'scoop', 'shims'), env.NVM_SYMLINK, env.ProgramFiles && path.join(env.ProgramFiles, 'nodejs')]
+    : process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin', path.join(home, 'Library', 'pnpm')]
+    : ['/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin', '/snap/bin', path.join(home, '.local', 'share', 'pnpm')]
   return [...(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean),
-    ...['.local/bin', '.claude/local', '.npm-global/bin', '.bun/bin', '.volta/bin', '.yarn/bin', 'Library/pnpm'].map(d => path.join(home, d)),
-    ...(isWin ? [env.APPDATA && path.join(env.APPDATA, 'npm')].filter(Boolean) : ['/opt/homebrew/bin', '/usr/local/bin']), ...versions]
+    ...['.local/bin', '.claude/local', '.npm-global/bin', '.bun/bin', '.volta/bin', '.yarn/bin'].map(d => path.join(home, d)),
+    ...own.filter(Boolean), ...versions]
 }
 // Every executable of each CLI, PATH order first (the one a spawn by name would pick); one entry per real file
 function findClis(env = process.env) {
@@ -593,8 +636,7 @@ function cliOutput(file, args, env, timeoutMs = 15000) {
 // Cài đặt › CLI Agent: each CLI's version, and whether each account is signed in. agy has no status command: listing
 // its models needs both the service and a login.
 const LOGIN = {
-  claude: { args: ['auth', 'status'], ok: out => { const j = JSON.parse(out); return j.loggedIn ? j.email || j.authMethod || tr('đã đăng nhập') : null } },
-  codex: { args: ['login', 'status'], ok: out => out.split('\n').find(l => /^logged in/i.test(l)) },
+  codex: { args: ['login', 'status'], ok: out => out.split('\n').find(l => /^(logged in|api key)/i.test(l.trim())) },
   agy: { args: ['models'], ok: out => { const n = out.split('\n').filter(l => l.includes('\t')).length; return n ? `${n} model` : null } },
 }
 async function checkClis(names = accounts()) {
@@ -604,6 +646,12 @@ async function checkClis(names = accounts()) {
     return [bin, r.error || r.code ? { file: acc.file, error: r.error || r.out.slice(-200) || `exit ${r.code}` } : { file: acc.file, version: r.out.split('\n')[0].slice(0, 80) }]
   }
   const login = async ([name, acc]) => {
+    if (acc.bin === 'claude') { // own: false = no login of its own, the turns use ANTHROPIC_API_KEY
+      const { r, j } = await claudeStatus(name)
+      if (j?.loggedIn) return [name, { ok: true, detail: claudeLabel(j).slice(0, 120) }]
+      if (process.env.ANTHROPIC_API_KEY) return [name, { ok: true, own: false, detail: tr('API key từ biến môi trường ANTHROPIC_API_KEY') }]
+      return [name, { ok: false, error: r.error || (j ? tr('Chưa đăng nhập') : r.out.slice(-200) || `exit ${r.code}`) }]
+    }
     const r = await cliOutput(acc.file, LOGIN[acc.bin].args, acc.env, 30000)
     let detail = null
     try { detail = r.error ? null : LOGIN[acc.bin].ok(r.out) } catch {}
@@ -2556,6 +2604,7 @@ async function run(dir, agent, options = {}) {
   let session = agent.resume === false || !record?.id || record.cli !== agent.cli || !validArgValue(record.id) ? null : record
   const rotationSource = sessionRotationPending(agent, session) ? session : null
   if (rotationSource) session = null
+  await knowOwnLogin(agent.cli)
   const acc = account(agent.cli)
   let baseline = acc?.bin === 'claude' ? (session ? value(session.costCheckpoint?.totalUsd) : 0) : undefined
   let initial
@@ -2694,7 +2743,7 @@ async function run(dir, agent, options = {}) {
     orphanState: r.orphanState || orphanState, pgid: r.pgid || pgid }
 }
 
-module.exports = { mergeMemory, redactSecrets, activityEvents, pushPrompt, CHAT_DIR, chat, chatName, useBox, boxes, createBox, CLI, CLI_BINS, account, accounts, setCliPaths, findClis, checkClis, cliSessions, models, init, atomicWrite, setTrustFile, configTrust, trustConfig, revertConfig, appendLogIndexed, getLogIndex, invalidateLogIndex, logPage, searchLog, needsYou, timeline, logTotals,
+module.exports = { mergeMemory, redactSecrets, activityEvents, pushPrompt, CHAT_DIR, chat, chatName, useBox, boxes, createBox, CLI, CLI_BINS, account, accounts, setCliPaths, findClis, checkClis, cliSessions, models, init, atomicWrite, setTrustFile, configTrust, trustConfig, revertConfig, appendLogIndexed, getLogIndex, invalidateLogIndex, logPage, searchLog, needsYou, timeline, logTotals, nextAccount, signInArgs, cliOutput,
   normalizeProjectSettings, projectSettings, writeProjectSettings, summaryBatch, acceptSummary, materializeSummary, recoverSummary,
   team, normalizeTeam, saveTeam, teamRevision, normalizePermissions, permissionRules, normalizePermissionDenials,
   timeoutMinutes, sessionTokenLimit, sessions, setSession, sessionRotationPending, readHandoff, writeHandoff,

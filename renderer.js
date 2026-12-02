@@ -438,6 +438,7 @@ async function openProject(d, c = d === dir ? box : null) {
   orphanLocks = res.orphanLocks || []
   syncActive(res.active)
   renderOrphanLocks()
+  refreshTeamBrainBanner()
 
   $('#log-error-banner').replaceChildren(...history.error ? [icon('warn', 'lead'), tr('Lỗi định dạng log: {error}', { error: history.error.message || history.error.code })] : [])
   $('#log-error-banner').hidden = !history.error
@@ -534,6 +535,7 @@ function initSettingsNav() {
   $('#tab-general').onclick = () => { currentSettingTab = 'general'; updateSettingsViews() }
   $('#tab-worktree').onclick = () => { currentSettingTab = 'worktree'; updateSettingsViews() }
   $('#tab-limits').onclick = () => { currentSettingTab = 'limits'; updateSettingsViews() }
+  $('#tab-teambrain').onclick = () => { currentSettingTab = 'teambrain'; updateSettingsViews() }
   $('#sidebar-add-btn').onclick = addAgent
 }
 
@@ -552,11 +554,13 @@ function updateSettingsViews() {
   $('#pane-general').hidden = currentSettingTab !== 'general'
   $('#pane-worktree').hidden = currentSettingTab !== 'worktree'
   $('#pane-limits').hidden = currentSettingTab !== 'limits'
+  $('#pane-teambrain').hidden = currentSettingTab !== 'teambrain'
   ed.hidden = !isAgentTab
 
   $('#tab-general').classList.toggle('active', currentSettingTab === 'general')
   $('#tab-worktree').classList.toggle('active', currentSettingTab === 'worktree')
   $('#tab-limits').classList.toggle('active', currentSettingTab === 'limits')
+  $('#tab-teambrain').classList.toggle('active', currentSettingTab === 'teambrain')
   ;[...$('#settings-agent-nav').children].forEach((item, i) => item.classList.toggle('active', currentSettingTab === 'agent:' + i))
   ;[...ed.children].forEach((c, i) => { c.hidden = i !== agentIdx })
 }
@@ -940,6 +944,36 @@ $('#gear').onclick = async () => {
   $('#setting-merge-checks').value = (currentSettings.mergeChecks || ['npm run check']).join('\n')
   $('#setting-chain-limit').value = currentSettings.chainLimit ?? currentSettings.maxHops ?? 12
   $('#setting-cost-ceiling').value = currentSettings.costCeiling != null ? currentSettings.costCeiling : ''
+  const tb = currentSettings.teamBrain || {}, tbCfg = await api.teamBrainConfig()
+  $('#tbx-server').textContent = tbCfg?.host ? `${tbCfg.user}@${tbCfg.host}` : tr('Chưa cấu hình')
+  $('#tbx-key').textContent = tbCfg?.key || '—'
+  $('#tbx-identity').textContent = tbCfg?.host ? tr('đang hỏi Team Brain…') : '—'
+  $('#tbx-edit').onclick = () => openAppSettings('mcp')
+  // a list, not a text box with suggestions: suggestions hide every project not matching what the box already has
+  const setProjects = (names, known, current = $('#tb-project').value) => {
+    $('#tb-project').replaceChildren(new Option(tr('— không gắn —'), ''), ...[...new Set([...names, ...(current ? [current] : [])])]
+      .map(p => new Option(known && !names.includes(p) ? tr('{project} (server không còn thấy)', { project: p }) : p, p)))
+    $('#tb-project').value = current
+  }
+  setProjects([], false, tb.project || ''); $('#tb-project-note').textContent = ''
+  // who the key is and which projects it may open: asked fresh (a project made on the dashboard a minute ago shows up),
+  // in the background so the dialog opens at once
+  if (tbCfg?.host) api.teamBrainIdentity(true).then(res => {
+    const me = res?.ok ? res.identity : null
+    $('#tbx-identity').textContent = me ? `${me.member} · ${me.role}` : res?.error ? tr('không hỏi được: {error}', { error: res.error.message }) : tr('không hỏi được')
+    if (me) setProjects((me.projects || []).map(p => p.project), true)
+    const note = () => { const p = me?.projects?.find(x => x.project === $('#tb-project').value)
+      $('#tb-project-note').textContent = !$('#tb-project').value ? tr('Không gắn dự án: box không báo hoạt động, không có nút Đẩy lên Team Brain; bật tra cứu thì agent tra được mọi dự án key mở được.')
+        : !p ? '' : p.collectChat ? tr('Dự án này thu thập tin nhắn bạn gửi cho AI (admin Team Brain xem được trên dashboard).') : tr('Box báo cáo hoạt động (model, token, task, lỗi) lên Team Brain.') }
+    $('#tb-project').onchange = note; note()
+  }).catch(() => {})
+  $('#tb-read').checked = !!tb.read; $('#tb-memory').checked = !!tb.memory
+  // C is chosen once, for a new box: switching later would split the memory in two
+  const memoryLocked = (currentTotals?.total || 0) > 0
+  $('#tb-memory').disabled = memoryLocked; $('#tb-project').disabled = memoryLocked && !!tb.memory
+  $('#tb-memory-note').textContent = memoryLocked ? tr('Box đã có tin nhắn nên không đổi được; tạo box mới để chọn.') : tr('Chỉ chọn được khi box chưa có tin nhắn.')
+  $('#tbx-msg').textContent = ''
+  $('#tbx-test').onclick = () => testTeamBrain(null, $('#tb-project').value.trim() || null, '#tbx-msg')
 
   const isGitRepo = worktreeState && worktreeState.available !== false && worktreeState.reason !== 'NOT_REPO' && worktreeState.reason !== 'GIT_MISSING'
   if (!isGitRepo) {
@@ -1207,6 +1241,8 @@ $('#save').onclick = async () => {
     costCeiling = Number(parsedCost.toFixed(4))
   }
 
+  const teamBrain = { project: $('#tb-project').value.trim(), read: $('#tb-read').checked, memory: $('#tb-memory').checked }
+
   const saveDir = dir
   try {
     // main announces the new team (team-changed) before this call returns; that echo of our own save is not
@@ -1232,7 +1268,8 @@ $('#save').onclick = async () => {
         chainLimit,
         maxHops: chainLimit,
         costCeiling,
-        name: $('#setting-box-name').value.trim()
+        name: $('#setting-box-name').value.trim(),
+        teamBrain
       }
     })
     if (!pRes.ok) {
@@ -1241,6 +1278,7 @@ $('#save').onclick = async () => {
     }
     currentSettings = pRes.settings
     currentSettingsRevision = draftSettingsRevision = pRes.revision
+    refreshTeamBrainBanner()
 
     if (dir === saveDir) {
       updateAllAgentAvatars()
@@ -3643,7 +3681,7 @@ function renderNeeds() {
     const paused = el('span', 'sq')
     paused.append(icon('pause'))
     head.append(item.kind === 'chain' ? paused : avatar(item.from, 'sq'),
-      el('b', '', item.kind === 'chain' ? tr('Chuỗi tạm dừng') : item.kind === 'perm' ? tr('@{agent} cần quyền', { agent: item.from }) : `@${item.from}`))
+      el('b', '', item.kind === 'chain' ? tr('Chuỗi tạm dừng') : item.kind === 'perm' ? tr('@{agent} cần quyền', { agent: item.from }) : item.kind === 'push' ? tr('Nhắc đẩy báo cáo ngày') : `@${item.from}`))
     if (item.at) head.append(el('time', '', hhmm(item.at)))
     if (item.kind !== 'perm') { // a permission request leaves once granted or dropped
       const hide = needButton('', () => needAction(hide, async () => {
@@ -3658,10 +3696,12 @@ function renderNeeds() {
     }
     const text = el('button', 'need-text', imageLabels(item.text))
     text.type = 'button'
-    text.title = item.kind === 'perm' ? tr('Mở mục Quyền') : tr('Xem trong cuộc trò chuyện')
-    text.onclick = () => item.kind === 'perm' ? openSettingsForAgent(item.from) : jumpToMessage(item.seq)
+    text.title = item.kind === 'perm' ? tr('Mở mục Quyền') : item.kind === 'push' ? tr('Đẩy lên Team Brain') : tr('Xem trong cuộc trò chuyện')
+    text.onclick = () => item.kind === 'perm' ? openSettingsForAgent(item.from) : item.kind === 'push' ? $('#tb-push').click() : jumpToMessage(item.seq)
     const actions = el('div', 'need-actions')
-    if (item.kind === 'ask') {
+    if (item.kind === 'push') {
+      actions.append(needButton(tr('Đẩy lên Team Brain'), () => $('#tb-push').click(), 'btn sm primary'))
+    } else if (item.kind === 'ask') {
       const approve = needButton(tr('Duyệt'), () => needAction(approve, () => api.send(dir, tr('@{agent} Duyệt {about}', { agent: item.from, about: replyAbout(item) }))), 'btn sm primary')
       actions.append(approve,
         needButton(tr('Yêu cầu sửa'), () => prefill(tr('@{agent} Yêu cầu sửa {about}: ', { agent: item.from, about: replyAbout(item) }))),
@@ -4856,6 +4896,60 @@ api.about().then(info => {
 }).catch(() => {})
 $('#about-repo').onclick = () => about?.homepage && api.openLink(null, about.homepage).catch(e => showToast(e.message.replace(/^.*?Error: /, '')))
 
+// Cài đặt chung › MCP: the Team Brain connection, one per machine (main keeps it in userData)
+const tbFields = () => ({ ...Object.fromEntries(['host', 'user', 'key'].map(k => [k, $(`#tb-${k}`).value.trim()])), remindAt: $('#tb-remind').value })
+const identityText = me => `${me.member} · ${me.role} · ${me.projects.length ? me.projects.map(p => p.project).join(', ') : tr('chưa có dự án')}`
+async function testTeamBrain(cfg, project, msg) {
+  $(msg).textContent = tr('Đang kết nối…')
+  const res = await api.testTeamBrain(cfg, project)
+  $(msg).textContent = !res.ok ? tr('Lỗi: {error}', { error: res.error.message }) : tr('Kết nối được, {n} tool.', { n: res.tools.length })
+    + (res.memoryChars == null ? '' : tr(' Memory của dự án: {n} ký tự.', { n: res.memoryChars }))
+    + (res.tools.includes('whoami') ? '' : tr(' Server chưa có tool quản lý dự án (cần cập nhật server).'))
+  if (res.ok && cfg) $('#tb-identity').textContent = identityText(res.identity)
+}
+async function renderTeamBrain() {
+  const cfg = await api.teamBrainConfig()
+  for (const k of ['host', 'user', 'key']) $(`#tb-${k}`).value = cfg?.[k] || ''
+  $('#tb-remind').value = cfg?.remindAt || '17:30'
+  $('#tb-msg').textContent = ''
+  if (cfg?.host) api.teamBrainIdentity().then(res => { if (res?.ok && res.identity) $('#tb-identity').textContent = identityText(res.identity) }).catch(() => {})
+}
+$('#tb-save').onclick = async () => {
+  const res = await api.saveTeamBrainConfig(tbFields())
+  $('#tb-msg').textContent = res.ok ? tr('Đã lưu.') : tr('Lỗi: {error}', { error: res.error.message })
+  if (res.ok) refreshTeamBrainBanner()
+}
+$('#tb-test').onclick = () => testTeamBrain(tbFields(), null, '#tb-msg')
+
+// Chat header: a linked box says what it reports and offers "Đẩy lên Team Brain"
+let tbBannerSeq = 0
+async function refreshTeamBrainBanner(remind = false) {
+  const seq = ++tbBannerSeq, at = dir
+  const res = at ? await api.teamBrainStatus(at).catch(() => null) : null
+  if (seq !== tbBannerSeq || at !== dir) return
+  const s = res?.ok && res.linked ? res : null
+  $('#tb-banner').hidden = !s
+  if (!s) return
+  remind ||= s.remind
+  const [projectBefore, projectAfter] = tr('Team Brain · dự án {project} · box báo cáo hoạt động lên Team Brain').split('{project}')
+  $('#tb-banner-text').replaceChildren(projectBefore, el('b', '', s.project), projectAfter,
+    s.collectChat ? tr(' · tin nhắn bạn gửi cho AI cũng được gửi') : '', s.lastPushAt ? tr(' · đẩy lần cuối {when}', { when: when(s.lastPushAt) }) : tr(' · chưa đẩy lần nào'),
+    remind ? el('b', '', tr(' · hôm nay chưa đẩy')) : '')
+  $('#tb-push').disabled = s.pushing
+  $('#tb-push').textContent = s.pushing ? tr('PM đang tổng hợp…') : tr('Đẩy lên Team Brain')
+  $('#tb-banner').classList.toggle('remind', !!remind)
+}
+$('#tb-push').onclick = async () => {
+  $('#tb-push').disabled = true
+  const res = await api.pushTeamBrain(dir)
+  if (!res.ok) showToast(res.error.message)
+  else showToast(tr('PM đang tổng hợp quyết định, bài học và tóm tắt để gửi lên Team Brain'))
+  refreshTeamBrainBanner()
+}
+api.on('team-brain-status', d => { if (d === dir) { refreshTeamBrainBanner(); refreshNeeds() } })
+api.on('team-brain-remind', d => { if (d === dir) { refreshTeamBrainBanner(true); refreshNeeds() } })
+
+
 // Cài đặt chung: sections in a sidebar; the search narrows the sections and the rows inside them (accents optional)
 let appPane = 'font'
 const appPanes = () => [...document.querySelectorAll('#app-settings .settings-pane')]
@@ -4865,6 +4959,7 @@ function showAppPane(name) {
   for (const pane of appPanes()) { pane.hidden = pane.dataset.pane !== name; appNav(pane.dataset.pane).classList.toggle('active', pane.dataset.pane === name) }
   if (name === 'agent' && !cliState) scanClis()
   if (name === 'font') renderFont()
+  if (name === 'mcp') renderTeamBrain()
   if (name === 'about' && about && !aboutShown) {
     aboutShown = true
     $('#about-body').replaceChildren(renderMarkdown(about.changelog || tr('Chưa có danh sách thay đổi.')))
@@ -5092,6 +5187,7 @@ api.on('worktree-state', (d, state) => {
   }
 })
 
+api.on('team-brain-error', (d, text) => { if (d === dir) showToast(text) })
 api.on('project-settings', (d, data) => {
   if (d === dir && data) {
     if (data.settings) currentSettings = data.settings

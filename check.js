@@ -884,6 +884,63 @@ async function sprint11CoreChecks() {
 }
 
 // ---- Sprint 12 S1-S3: progress tracking, eventId deduplication, selective continuation, and validTaskSpec ----
+function teamBrainCoreChecks() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-tb-')); core.init(d)
+  const tbOf = input => core.normalizeProjectSettings({ teamBrain: input }).teamBrain
+  assert.deepStrictEqual(tbOf(undefined), { project: '', read: false, memory: false })
+  assert.deepStrictEqual(tbOf({ project: ' demo ', member: 'old', write: true, read: true }), { project: 'demo', read: true, memory: false }, 'old member/write fields are dropped')
+  assert.deepStrictEqual(tbOf({ read: true }), { project: '', read: true, memory: false }, 'reading needs no project')
+  for (const bad of [{ memory: true }, { project: '../x' }, { project: 'Demo' }, { project: 'a', memory: 'yes' }, []])
+    assert.throws(() => tbOf(bad), /Team Brain/, JSON.stringify(bad))
+  // the repo is public: no internal address or login in what ships, not even as a placeholder
+  for (const file of ['index.html', 'main.js', 'core.js', 'renderer.js', 'preload.js'])
+    assert.ok(!/\b(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b|\bv\d{6}\b/.test(fs.readFileSync(path.join(__dirname, file), 'utf8')), `địa chỉ nội bộ trong ${file}`)
+  const tb = { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'], tools: ['search_team_brain'], project: 'demo', member: 'bot' }
+  const agent = { permissions: { mode: 'edit', allowTools: [] }, allowedCommands: [], teamBrain: tb }
+  const claude = core.CLI.claude.args('hi', null, agent), mcp = JSON.parse(claude[claude.indexOf('--mcp-config') + 1])
+  assert.deepStrictEqual(mcp, { mcpServers: { teambrain: { command: '/usr/bin/ssh', args: ['-i', '/k', 'u@h'] } } })
+  assert.strictEqual(claude[1], 'hi', 'prompt stays right after -p')
+  const denied = claude.slice(claude.lastIndexOf('--disallowedTools') + 1)
+  assert.ok(denied.includes('mcp__teambrain__write_project_memory') && denied.includes('mcp__teambrain__capture_decision') && !denied.includes('mcp__teambrain__search_team_brain'))
+  assert.ok(claude.includes('mcp__teambrain__search_team_brain'))
+  const codex = core.CLI.codex.args('hi', null, agent)
+  assert.ok(codex.includes('mcp_servers.teambrain.enabled_tools=["search_team_brain"]') && codex.at(-1) === 'hi')
+  assert.ok(!core.CLI.claude.args('hi', null, { ...agent, teamBrain: null }).includes('--mcp-config'))
+  // memory merge: deletions on either side win, additions on either side are kept
+  assert.strictEqual(core.mergeMemory('# M\n- a\n', '# M\n- a\n- l\n', '# M\n- a\n- r\n'), '# M\n- a\n- r\n\n- l')
+  assert.strictEqual(core.mergeMemory('# M\n- a\n- b\n', '# M\n- b\n', '# M\n- a\n- b\n- r\n'), '# M\n- b\n- r\n')
+  assert.strictEqual(core.mergeMemory('# M\n- a\n', '# M\n- a\n', '# M\n'), '# M\n')
+  // secrets are masked before a prompt leaves the machine
+  const masked = core.redactSecrets('dùng key sk-abcdefghijklmnopqrstu và password: hunter22, token="tok-agent-chat-1234567890abcdef"\nghp_abcdefghijklmnopqrstuvwxyz0123 eyJhbGciOiJI.eyJzdWIiOiIx.SflKxwRJSMeKKF2Q giữ nguyên chữ thường')
+  assert.ok(!/sk-abc|hunter22|tok-agent|ghp_|eyJhbG/.test(masked) && masked.includes('password: [đã che]') && masked.includes('giữ nguyên chữ thường'), masked)
+  assert.strictEqual(core.redactSecrets('-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----'), '[đã che]')
+  // log records → activity events
+  const ctx = { boxId: 'b', box: 'web', collectChat: false, tasks: new Map([['T1', { id: 'T1', title: 'Sửa lỗi login', assignee: 'dev' }]]) }, at = '2026-10-27T01:00:00.000Z'
+  const ev = (m, extra = {}) => core.activityEvents({ at, ...m }, { ...ctx, ...extra }).map(({ id, at: _at, box: _box, ...rest }) => rest)
+  assert.deepStrictEqual(ev({ from: 'user', text: 'làm đi token=abc12345' }), [{ type: 'prompt' }], 'no text unless the project collects chat')
+  assert.deepStrictEqual(ev({ from: 'user', text: 'làm đi token=abc12345' }, { collectChat: true }), [{ type: 'prompt', text: 'làm đi token=[đã che]' }])
+  assert.deepStrictEqual(ev({ from: 'dev', text: 'xong', runId: 'r', agent: 'dev', cli: 'codex2', model: 'gpt', effort: 'high', outcome: 'success', usage: { inputTokens: 10, outputTokens: 2, costUsd: null, durationMs: 900 },
+    taskUpdates: [{ id: 'T1', status: 'review', assignee: 'dev', createdAt: at, eventId: 'e' }] }), [
+    { type: 'run', agent: 'dev', cli: 'codex2', model: 'gpt', effort: 'high', outcome: 'success', inputTokens: 10, outputTokens: 2, durationMs: 900 },
+    { type: 'task', taskId: 'T1', status: 'review', title: 'Sửa lỗi login', assignee: 'dev' }])
+  assert.deepStrictEqual(ev({ from: 'system', text: 'check đỏ', kind: 'merge', owner: 'qa', error: { code: 'CHECK_FAILED' } }), [{ type: 'incident', kind: 'merge-check', agent: 'qa', detail: 'check đỏ' }])
+  assert.deepStrictEqual(ev({ from: 'system', text: 'x', kind: 'merge', owner: 'qa', error: { code: 'CONFLICT' } })[0].kind, 'merge-conflict')
+  assert.deepStrictEqual(ev({ from: 'system', text: 'Dừng', kind: 'chain-stop' }), [{ type: 'incident', kind: 'chain-stop', detail: 'Dừng' }])
+  assert.deepStrictEqual(ev({ from: 'system', text: 'tóm tắt', kind: 'summary', runId: 'r', agent: 'pm', usage: {} }), [])
+  const ids = core.activityEvents({ at, from: 'user', text: 'a' }, ctx).map(e => e.id)
+  assert.deepStrictEqual(ids, core.activityEvents({ at, from: 'user', text: 'a' }, ctx).map(e => e.id), 'same record, same id: a resend is de-duplicated')
+  assert.ok(/^[A-Za-z0-9:_-]{8,128}$/.test(ids[0]))
+  console.log('ok (team brain core)')
+}
+async function teamBrainPushChecks() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-tbpush-')); core.init(d)
+  await core.appendLogIndexed(d, { from: 'user', text: 'việc hôm qua', at: '2026-10-26T03:00:00.000Z' })
+  await core.appendLogIndexed(d, { from: 'pm', text: 'chốt dùng Redis', at: '2026-10-27T03:00:00.000Z' })
+  const p = await core.pushPrompt(d, { since: '2026-10-27T00:00:00.000Z', project: 'demo', member: 'hung' })
+  assert.ok(p.startsWith('Bạn là @pm.') && p.includes('member="hung", project="demo"') && p.includes('[pm] chốt dùng Redis') && !p.includes('việc hôm qua'))
+  console.log('ok (team brain push prompt)')
+}
+
 async function sprint12CoreChecks() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-s12-')); core.init(d)
 
@@ -1068,14 +1125,14 @@ async function rendererChecks() {
   const context = vm.createContext({ ...i18nGlobals(), $, el, structuredClone, dir: '/box', openSeq: 1, openingDir: null, notices, document: { activeElement: null },
     team: [{ name: 'dev', cli: 'codex', avatar: { gender: 'male', color: '#abc' } }], currentTeamRevision: 'team-r1',
     currentSettings: { worktreesEnabled: true }, currentSettingsRevision: null,
-    worktreeState: { enabled: true, agents: [{ name: 'dev', workspaceId: 'workspace' }] }, currentPopoverAgent: null,
+    worktreeState: { enabled: true, agents: [{ name: 'dev', workspaceId: 'workspace' }] }, currentPopoverAgent: null, currentTotals: null,
     AVATAR_PALETTE: ['#abc'], PALETTE_NAMES: {}, paintAvatar: node => node, avatar: () => el('svg'), icon: () => el('span'),
     warnBanner: text => el('div', 'task-error-banner', text),
     Option: function (label, value, defaultSelected, selected) { return { label, value, selected } },
     showToast: message => notices.push(message),
     api: { sessions: async () => ({ dev: session }), accounts: async () => ['codex'],
       models: async () => ({ models: [] }), cliSessions: async () => [],
-      projectSettings: async () => ({ ok: false }), worktreeState: async () => ({ ok: false }),
+      projectSettings: async () => ({ ok: false }), teamBrainConfig: async () => ({}), saveTeamBrainConfig: async () => ({ ok: true }), teamBrainIdentity: async () => ({ ok: false }), teamBrainStatus: async () => ({ ok: true, linked: false }), worktreeState: async () => ({ ok: false }),
       retryMerge: async () => ({ ok: false, error: { code: 'BUSY', message: 'merge busy' } }),
       requestMergeRepair: async () => ({ ok: false, error: { code: 'INVALID_ARGUMENT', message: 'repair rejected' } }),
       stopMerge: async () => ({ ok: false, error: { code: 'BUSY', message: 'stop busy' } }) } })
@@ -2466,6 +2523,26 @@ function mainChecks() {
 
 async function mainHarness() {
   const Module = require('module'), { execFileSync } = require('child_process')
+  { // fake Team Brain MCP server: main spawns it in place of ssh (argv ignored); state in FAKE_TB_STATE
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-tb-')), bin = path.join(dir, 'fake-ssh')
+    fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require('fs'), f = process.env.FAKE_TB_STATE, out = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+fs.appendFileSync(f + '.spawns', 'x')
+if (JSON.parse(fs.readFileSync(f, 'utf8')).dead) { console.error('ssh: connect to host mini.local port 22: No route to host'); process.exit(255) }
+let buf = ''
+process.stdin.setEncoding('utf8').on('data', d => { buf += d; for (let i; (i = buf.indexOf('\\n')) >= 0;) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1)
+  if (m.method === 'initialize') out(m.id, { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } })
+  if (m.method === 'tools/list') out(m.id, { tools: [{ name: 'read_project_memory' }, { name: 'write_project_memory' }, { name: 'whoami' }, { name: 'report_activity' }] })
+  if (m.method !== 'tools/call') continue
+  const s = JSON.parse(fs.readFileSync(f, 'utf8')), a = m.params.arguments
+  if (m.params.name === 'whoami') out(m.id, { structuredContent: { ok: true, member: 'hung', role: s.role || 'admin', projects: [{ project: 'demo', collectChat: s.collectChat }] } })
+  else if (m.params.name === 'report_activity') { s.activity.push(...a.events); fs.writeFileSync(f, JSON.stringify(s)); out(m.id, { structuredContent: { ok: true, accepted: a.events.length } }) }
+  else if (m.params.name === 'read_project_memory') out(m.id, { structuredContent: { content: s.content, revision: s.revision } })
+  else if (a.expectedRevision !== s.revision) out(m.id, { isError: true, content: [{ type: 'text', text: 'Project memory changed (current revision ' + s.revision + ')' }] })
+  else { Object.assign(s, { content: a.content, revision: 'r' + ++s.n, writes: s.writes + 1 }); fs.writeFileSync(f, JSON.stringify(s)); out(m.id, { structuredContent: { ok: true, revision: s.revision } }) } } })
+`, { mode: 0o755 })
+    process.env.AGENT_CHAT_TEAM_BRAIN_SSH = bin; process.env.FAKE_TB_STATE = path.join(dir, 'remote.json')
+  }
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-ud-')), handlers = {}, sent = []
   let dialogs = 0, dialogAnswer = 0, pickPath = null, onDialog = null
   const openedPaths = [], mainFrame = { id: 1 }
@@ -2535,7 +2612,7 @@ async function mainHarness() {
   const loadMain = () => {
     const file = require.resolve('./main'), m = new Module(file, module)
     m.filename = file; m.paths = module.paths; require.cache[file] = m
-    m._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports = { newChain, ask, jobs, orphans, activeChains, recordChainTurn, route, getChainView, saveStopRecord, sourceRef, withGitLock, mergeWorkers, prepareWorkspace, startWorkspace, commitWorkspace, processMerge, post };', file)
+    m._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports = { newChain, ask, jobs, orphans, activeChains, recordChainTurn, route, getChainView, saveStopRecord, sourceRef, withGitLock, mergeWorkers, prepareWorkspace, startWorkspace, commitWorkspace, processMerge, post, syncMemory, teamBrainFor, flushActivity, remindPush };', file)
     return m.exports
   }
 
@@ -2543,6 +2620,7 @@ async function mainHarness() {
   const mbin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-main-'))
   fs.writeFileSync(path.join(mbin, 'codex'), `#!${process.execPath}
 const fs = require('fs'), last = process.argv.at(-1)
+if (process.env.FAKE_ARGS_FILE && process.argv[2] !== 'sandbox') fs.appendFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(process.argv.slice(2)) + '\\n')
 if (process.argv[2] === 'sandbox') { // codex sandbox … -C <dir> -- <cmd…> (app-run checks): just run the command there
   const a = process.argv.slice(2), i = a.indexOf('--')
   process.exit(require('child_process').spawnSync(a[i + 1], a.slice(i + 2), { cwd: a[a.indexOf('-C') + 1], stdio: 'inherit' }).status ?? 1)
@@ -4024,6 +4102,141 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     assert.strictEqual(calls.length, count)
     console.log('ok (telegram: allowed ID only, command menu, space keyboard, Markdown, 429 retry, photos both ways, Reply, Stop button, disconnect)')
   }
+  if (process.platform !== 'win32') { // Team Brain: identity, A read, C memory sync, activity reports, push + 17:30 reminder (fake MCP server instead of ssh)
+    const tbRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tb-'))), mem = () => fs.readFileSync(path.join(tbRoot, '.chat/memory.md'), 'utf8')
+    const remote = () => JSON.parse(fs.readFileSync(process.env.FAKE_TB_STATE, 'utf8'))
+    const setRemote = s => fs.writeFileSync(process.env.FAKE_TB_STATE, JSON.stringify({ activity: [], collectChat: true, ...s }))
+    const spawns = () => { try { return fs.readFileSync(`${process.env.FAKE_TB_STATE}.spawns`, 'utf8').length } catch { return 0 } }
+    assert.strictEqual(spawns(), 0, 'every scenario above ran with no connection configured: ssh was never started')
+    setRemote({ content: '# Remote\n- r1\n', revision: 'r0', n: 0, writes: 0 })
+    assert.strictEqual((await call('saveTeamBrainConfig', { host: '-oProxyCommand=x', user: 'u', key: '/k' })).ok, false)
+    assert.ok((await call('saveTeamBrainConfig', { host: 'mini.local', user: 'u', key: '/k', member: 'ignored' })).ok)
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'teambrain.json'), 'utf8')), { host: 'mini.local', user: 'u', key: '/k' }, 'who we are comes from the server')
+    const me = { member: 'hung', role: 'admin', projects: [{ project: 'demo', collectChat: true }] }
+    assert.deepStrictEqual(await call('testTeamBrain', { host: 'mini.local', user: 'u', key: '/k' }, 'demo'),
+      { ok: true, tools: ['read_project_memory', 'write_project_memory', 'whoami', 'report_activity'], identity: me, memoryChars: 14 })
+    pickPath = tbRoot; assert.deepStrictEqual(await call('pick'), { dir: tbRoot, chat: '.chat' })
+    fs.writeFileSync(path.join(tbRoot, '.chat/agents.json'), JSON.stringify([{ name: 'pm', cli: 'codex', role: 'PM' }]))
+    core.trustConfig(tbRoot, core.configTrust(tbRoot).texts)
+    let cfg = await call('projectSettings', tbRoot)
+    const tbSave = teamBrain => call('saveProjectSettings', tbRoot, { expectedRevision: cfg.revision, settings: { ...cfg.settings, teamBrain } })
+    assert.ok((await tbSave({ project: 'demo', read: true, memory: true })).ok)
+    await internals.syncMemory(tbRoot)
+    assert.deepStrictEqual([mem(), remote().writes], ['# Remote\n- r1\n', 0], 'a new box takes the project memory as is')
+    fs.appendFileSync(path.join(tbRoot, '.chat/memory.md'), '- l1\n'); setRemote({ ...remote(), content: '# Remote\n- r1\n- r2\n', revision: 'rX' })
+    await internals.syncMemory(tbRoot)
+    assert.ok(mem().includes('- l1') && mem().includes('- r2') && remote().content === mem(), 'both sides keep their new lines')
+    fs.writeFileSync(path.join(tbRoot, '.chat/memory.md'), mem().replace('- r1\n', ''))
+    await internals.syncMemory(tbRoot)
+    assert.ok(!remote().content.includes('- r1') && remote().content === mem(), 'a pruned line is pruned on Team Brain too')
+    assert.strictEqual(internals.teamBrainFor(tbRoot).tools.join(), 'search_team_brain,get_project_context,read_team_brain_note')
+    // a lead/admin key also gets project_progress; a member key does not
+    await call('teamBrainIdentity', true)
+    assert.strictEqual(internals.teamBrainFor(tbRoot).tools.join(), 'search_team_brain,get_project_context,read_team_brain_note,project_progress')
+    setRemote({ ...remote(), role: 'member' }); await call('teamBrainIdentity', true)
+    assert.ok(!internals.teamBrainFor(tbRoot).tools.includes('project_progress'))
+    setRemote({ ...remote(), role: 'admin' }); await call('teamBrainIdentity', true)
+
+    // a turn: the agent gets the read tools only; the app reports the prompt (secret masked) and the run
+    const argsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qa-tb-args-')), 'args.jsonl'), lastArgs = () => JSON.parse(fs.readFileSync(argsFile, 'utf8').trim().split('\n').at(-1))
+    process.env.FAKE_ARGS_FILE = argsFile; process.env.FAKE_REPLY = JSON.stringify({ pm: 'đã xem' })
+    const tbText = () => fs.readFileSync(path.join(tbRoot, '.chat/log.jsonl'), 'utf8')
+    await internals.remindPush(new Date(new Date().setHours(9, 0, 0, 0)))
+    await call('send', tbRoot, '@pm xem giúp, token=abcd1234efgh')
+    await waitFor('pm trả lời', () => tbText().includes('"text":"đã xem"'))
+    assert.ok(lastArgs().includes('mcp_servers.teambrain.enabled_tools=["search_team_brain","get_project_context","read_team_brain_note","project_progress"]'))
+    await waitFor('hoạt động lên Team Brain', async () => { await internals.flushActivity(); return remote().activity.some(e => e.type === 'run') })
+    const prompt = remote().activity.find(e => e.type === 'prompt'), run = remote().activity.find(e => e.type === 'run')
+    assert.deepStrictEqual([prompt.text, prompt.box, run.agent, run.outcome], ['@pm xem giúp, token=[đã che]', path.basename(tbRoot), 'pm', 'success'])
+    const { remind, ...status } = await call('teamBrainStatus', tbRoot) // remind depends on the clock: checked below with a fixed time
+    assert.deepStrictEqual(status, { ok: true, linked: true, project: 'demo', member: 'hung', collectChat: true, lastPushAt: null, pushing: false })
+    assert.strictEqual(typeof remind, 'boolean')
+    assert.ok(!sent.some(a => a[0] === 'team-brain-remind'), 'no reminder before 17:30')
+    await internals.remindPush(new Date(new Date().setHours(17, 31, 0, 0)))
+    assert.deepStrictEqual(sent.filter(a => a[0] === 'team-brain-remind'), [['team-brain-remind', tbRoot]], '17:30: a linked box with a message today (read from the log) and no push')
+    await internals.remindPush(new Date(new Date().setHours(17, 45, 0, 0)))
+    assert.strictEqual(sent.filter(a => a[0] === 'team-brain-remind').length, 1, 'once a day')
+    // the reminder time is a setting; the reminder is also a "Cần bạn" item until the push (or the user hides it)
+    assert.strictEqual((await call('saveTeamBrainConfig', { host: 'mini.local', user: 'u', key: '/k', remindAt: '25:00' })).ok, false)
+    assert.ok((await call('saveTeamBrainConfig', { host: 'mini.local', user: 'u', key: '/k', remindAt: '00:00' })).ok)
+    assert.strictEqual((await call('teamBrainConfig')).remindAt, '00:00')
+    const pushNeed = (await call('needs', tbRoot)).items.find(item => item.kind === 'push')
+    assert.ok(pushNeed && (await call('teamBrainStatus', tbRoot)).remind, 'due from 00:00: banner and Cần bạn')
+    assert.ok(!(await call('dismissNeed', tbRoot, `${pushNeed.seq}:${pushNeed.at}`)).items.some(item => item.kind === 'push'), 'hidden for today')
+    assert.ok((await call('saveTeamBrainConfig', { host: 'mini.local', user: 'u', key: '/k' })).ok)
+
+    // push: the PM runs fresh with the write tools, posts its report; the next push starts where this one did
+    process.env.FAKE_REPLY = JSON.stringify({ pm: 'Đã gửi 1 quyết định, 1 tóm tắt' })
+    const pushed = await call('pushTeamBrain', tbRoot)
+    assert.ok(pushed.ok && pushed.since.endsWith('Z'))
+    assert.strictEqual((await call('pushTeamBrain', tbRoot)).error?.code, 'BUSY')
+    await waitFor('PM đẩy xong', async () => (await call('teamBrainStatus', tbRoot)).lastPushAt)
+    assert.ok(tbText().includes('Đã gửi 1 quyết định, 1 tóm tắt'))
+    const pushArgs = lastArgs()
+    assert.ok(pushArgs.includes('mcp_servers.teambrain.enabled_tools=["search_team_brain","capture_decision","submit_bug_lesson","submit_daily_update"]') && !pushArgs.includes('resume'))
+    await waitFor('sự kiện đẩy', async () => { await internals.flushActivity(); return remote().activity.some(e => e.type === 'push') })
+    const firstPush = (await call('teamBrainStatus', tbRoot)).lastPushAt
+    assert.strictEqual((await call('pushTeamBrain', tbRoot)).since, firstPush, 'the next push covers what came after the last one')
+    await waitFor('lần đẩy 2', async () => (await call('teamBrainStatus', tbRoot)).lastPushAt !== firstPush)
+    delete process.env.FAKE_ARGS_FILE; delete process.env.FAKE_REPLY
+
+    // C is chosen once: no switching memory or its project after the first message; A toggles any time
+    cfg = await call('projectSettings', tbRoot)
+    assert.match((await tbSave({ project: 'demo', read: true, memory: false })).error.message, /chưa có tin nhắn/)
+    assert.match((await tbSave({ project: 'other', read: true, memory: true })).error.message, /chưa có tin nhắn/)
+    assert.ok((await tbSave({ project: 'demo', read: false, memory: true })).ok, 'A still toggles on a busy box')
+    assert.strictEqual(internals.teamBrainFor(tbRoot), null)
+    console.log('ok (team brain identity, A/C, activity, push & reminder)')
+
+    const tbBox = async teamBrain => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tb-')))
+      pickPath = root; await call('pick')
+      fs.writeFileSync(path.join(root, '.chat/agents.json'), JSON.stringify([{ name: 'pm', cli: 'codex', role: 'PM' }]))
+      core.trustConfig(root, core.configTrust(root).texts)
+      if (teamBrain) { const c = await call('projectSettings', root); assert.ok((await call('saveProjectSettings', root, { expectedRevision: c.revision, settings: { ...c.settings, teamBrain } })).ok) }
+      return root
+    }
+    const argLines = () => fs.readFileSync(argsFile, 'utf8').trim().split('\n').length
+    const turn = async (root, reply) => {
+      const before = argLines()
+      process.env.FAKE_ARGS_FILE = argsFile; process.env.FAKE_REPLY = JSON.stringify({ pm: reply }); await call('send', root, '@pm xem giúp')
+      await waitFor(`pm trả lời: ${reply}`, () => fs.readFileSync(path.join(root, '.chat/log.jsonl'), 'utf8').includes(`"text":"${reply}"`))
+      assert.ok(argLines() > before, 'the agent CLI really ran')
+    }
+    const errorsFor = root => sent.filter(a => a[0] === 'team-brain-error' && a[1] === root)
+
+    // configured but unreachable (VPN off): the turn runs on the local memory, the user is told, reports wait in the outbox
+    setRemote({ ...remote(), dead: true })
+    assert.strictEqual((await call('teamBrainIdentity', true)).ok, false)
+    const deadRoot = await tbBox({ project: 'demo', read: true, memory: true })
+    fs.appendFileSync(path.join(deadRoot, '.chat/memory.md'), '- dòng trên máy\n')
+    await turn(deadRoot, 'chạy được khi server chết')
+    assert.ok(fs.readFileSync(path.join(deadRoot, '.chat/memory.md'), 'utf8').includes('- dòng trên máy'), 'the local memory is kept')
+    await waitFor('báo mất kết nối', () => errorsFor(deadRoot).some(a => /đang dùng bản trên máy/.test(a[2])))
+    assert.strictEqual((await call('teamBrainStatus', deadRoot)).linked, true, 'the banner still answers')
+    await internals.flushActivity()
+    assert.ok(JSON.parse(fs.readFileSync(path.join(userData, 'teambrain-outbox.json'), 'utf8')).some(item => item.project === 'demo'), 'reports wait for the server')
+    setRemote({ ...remote(), dead: false })
+
+    // the connection removed: boxes work as if Team Brain did not exist, even one set up to use it
+    assert.ok((await call('saveTeamBrainConfig', { host: '', user: '', key: '' })).ok)
+    const started = spawns(), plainRoot = await tbBox(null), linkedRoot = await tbBox({ project: 'demo', read: true, memory: true })
+    for (const root of [plainRoot, linkedRoot, deadRoot]) {
+      await turn(root, `chạy được khi không có MCP ${path.basename(root)}`)
+      const args = lastArgs().join(' ')
+      const leaked = args.match(/.{0,120}(?:teambrain|mcp_servers|Team Brain).{0,120}/)?.[0]
+      assert.ok(!leaked, `no MCP flags and no Team Brain note in the prompt (${path.basename(root)}): ${leaked}`)
+      assert.deepStrictEqual(await call('teamBrainStatus', root), { ok: true, linked: false })
+      assert.ok(!(await call('needs', root)).items.some(item => item.kind === 'push'), 'no reminder to push')
+      assert.match((await call('pushTeamBrain', root)).error.message, /chưa gắn/)
+      assert.strictEqual(internals.teamBrainFor(root), null)
+    }
+    assert.strictEqual(errorsFor(plainRoot).length + errorsFor(linkedRoot).length, 0, 'no error banner')
+    await internals.remindPush(new Date(new Date().setHours(23, 0, 0, 0)))
+    assert.ok(![plainRoot, linkedRoot].some(root => sent.some(a => a[0] === 'team-brain-remind' && a[1] === root)))
+    assert.strictEqual(spawns(), started, 'ssh is never started')
+    console.log('ok (no Team Brain: unreachable server, connection removed)')
+  }
   console.log('ok (main harness end)') // mainChecks requires this line: a hung await empties the event loop and exits 0 silently
 }
 // Cài đặt › CLI Agent: a scan lists each real file once, PATH first and executables only; a check reads the version and
@@ -4071,7 +4284,7 @@ function appSettingsChecks() {
     classList: { toggle(c, on) { navs[name].active = on } } }]))
   const search = { value: '' }, empty = { hidden: true }, scans = []
   const ctx = { ...i18nGlobals(), fold: s => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase(), cliState: null, scanClis: () => scans.push(1),
-    renderFont() {}, about: null, aboutShown: false, $: s => s === '#app-settings-search' ? search : empty,
+    renderFont() {}, renderTeamBrain() {}, about: null, aboutShown: false, $: s => s === '#app-settings-search' ? search : empty,
     document: { querySelectorAll: () => panes, querySelector: s => navs[/data-pane="(\w+)"/.exec(s)[1]] } }
   vm.createContext(ctx); vm.runInContext(code + '\n;this.filter = filterAppSettings; this.pane = () => appPane', ctx)
   const shown = () => panes.filter(p => !p.hidden).map(p => p.dataset.pane), navShown = () => Object.keys(navs).filter(n => !navs[n].hidden)
@@ -4090,7 +4303,7 @@ function appSettingsChecks() {
   console.log('ok (app settings search)')
 }
 
-logChecks().then(needsChecks).then(timelineChecks).then(taskChecks).then(auditChecks).then(viewerChecks).then(runChecks).then(cliPathChecks).then(appSettingsChecks).then(sprint7Checks).then(sprint8Checks).then(sprint9Checks).then(sprint11CoreChecks).then(sprint12CoreChecks).then(sprint6Checks).then(rendererChecks).then(rendererFileChecks).then(rendererS9Checks).then(rendererS10Checks).then(rendererS11Checks).then(rendererT56Checks).then(rendererS12Checks).then(rendererT52Checks).then(mainChecks).then(() => console.log('ok'), e => { console.error(e); process.exit(1) })
+logChecks().then(needsChecks).then(timelineChecks).then(taskChecks).then(auditChecks).then(viewerChecks).then(runChecks).then(cliPathChecks).then(appSettingsChecks).then(sprint7Checks).then(sprint8Checks).then(sprint9Checks).then(sprint11CoreChecks).then(sprint12CoreChecks).then(teamBrainCoreChecks).then(teamBrainPushChecks).then(sprint6Checks).then(rendererChecks).then(rendererFileChecks).then(rendererS9Checks).then(rendererS10Checks).then(rendererS11Checks).then(rendererT56Checks).then(rendererS12Checks).then(rendererT52Checks).then(mainChecks).then(() => console.log('ok'), e => { console.error(e); process.exit(1) })
 
 // PM creates a task and moves it in the same turn (no revision yet): "" is accepted only for PM on a todo task
 {

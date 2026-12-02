@@ -331,6 +331,10 @@
   .orphan-banner { margin: 10px 24px 0; padding: 7px 12px; background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); font-size: 13px; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; max-height: 20vh; overflow-y: auto; }
   .log-error-banner, .task-error-banner { padding: 7px 12px; background: var(--danger-bg); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent); border-radius: 6px; font-size: 12.5px; font-weight: 500; }
   .log-error-banner { margin: 10px 24px 0; }
+  .tb-banner { margin: 10px 24px 0; padding: 6px 8px 6px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--muted); }
+  .tb-banner b { color: var(--ink); font-weight: 500; }
+  #tb-push { flex: none; white-space: nowrap; }
+  .tb-banner.remind { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
   .task-error-banner { margin-bottom: 8px; }
   .review-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-line); border-radius: 6px; font-size: 13px; }
   .toast { position: fixed; bottom: 24px; right: 24px; max-width: min(440px, calc(100vw - 48px)); z-index: 999; display: none; padding: 8px 14px; background: var(--ink); color: var(--surface); font-size: 13px; font-weight: 500; border-radius: 8px; box-shadow: var(--pop-shadow); }
@@ -804,6 +808,7 @@
   </div>
   <div id="orphan-banner" class="orphan-banner box" hidden></div>
   <div id="log-error-banner" class="log-error-banner box" hidden></div>
+  <div id="tb-banner" class="tb-banner box" hidden><span id="tb-banner-text"></span><button id="tb-push" class="box press btn sm" type="button" title="PM tổng hợp quyết định, bài học bug và tóm tắt từ lần đẩy trước rồi gửi lên Team Brain">Đẩy lên Team Brain</button></div>
   <div id="log"><div id="empty"><div class="box"><img src="build/icon.svg" alt=""><b>Chưa mở không gian nào</b>Bấm “Không gian mới” và chọn folder dự án để bắt đầu làm việc với nhóm agent.</div></div></div>
   <button id="jump-latest" class="jump-latest box press" type="button" hidden>
     <span><i data-icon="down" class="lead"></i>Về tin mới nhất</span>
@@ -885,6 +890,10 @@
           <span class="settings-nav-icon"><i data-icon="gauge"></i></span>
           <span class="settings-nav-label">Giới hạn &amp; Chi phí</span>
         </button>
+        <button type="button" id="tab-teambrain" class="settings-nav-item" data-tab="teambrain">
+          <span class="settings-nav-icon"><i data-icon="plug"></i></span>
+          <span class="settings-nav-label">Team Brain</span>
+        </button>
       </div>
 
       <div class="settings-nav-section">
@@ -952,6 +961,30 @@
               <small style="color:var(--muted)">(để trống: không giới hạn)</small>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div id="pane-teambrain" class="settings-pane" hidden>
+        <div class="settings-card box">
+          <div class="settings-card-hdr">
+            <h3>Kết nối Team Brain</h3>
+            <small>Dùng chung cho mọi box, sửa trong Cài đặt chung › MCP.</small>
+          </div>
+          <div class="proj-settings-row"><b>Máy chủ:</b><span id="tbx-server" style="flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;"></span></div>
+          <div class="proj-settings-row"><b>SSH key:</b><span id="tbx-key" style="flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;"></span></div>
+          <div class="proj-settings-row"><b>Bạn là:</b><span id="tbx-identity" style="flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;"></span></div>
+          <div class="proj-settings-row"><small id="tbx-msg" style="color:var(--muted);flex:1;"></small><button type="button" id="tbx-edit" class="box press btn sm">Cài đặt chung</button><button type="button" id="tbx-test" class="box press btn sm">Kiểm tra</button></div>
+        </div>
+        <div class="settings-card box">
+          <div class="settings-card-hdr">
+            <h3>Box này</h3>
+            <small>Gắn box với một dự án: box báo cáo hoạt động lên Team Brain (admin xem ở tab Dự án trên dashboard) và có nút "Đẩy lên Team Brain". Chỉ agent Claude và Codex tra cứu được.</small>
+          </div>
+          <div class="proj-settings-row"><label for="tb-project"><b>Dự án:</b></label><select id="tb-project" class="f" style="flex:1;min-width:0;"></select></div>
+          <small id="tb-project-note" style="color:var(--muted)"></small>
+          <div class="proj-settings-row"><label><input type="checkbox" id="tb-read"> Agent tra cứu quyết định, bài học, kiến thức của team</label></div>
+          <div class="proj-settings-row"><label><input type="checkbox" id="tb-memory"> Dùng memory của project trên Team Brain thay cho memory.md</label></div>
+          <small id="tb-memory-note" style="color:var(--muted)">Chỉ chọn được khi box chưa có tin nhắn.</small>
         </div>
       </div>
 
@@ -1027,7 +1060,7 @@
       <div id="app-settings-nav" class="settings-nav-section" role="navigation" aria-label="Mục cài đặt">
         <button type="button" class="settings-nav-item" data-pane="font"><span class="settings-nav-icon"><i data-icon="type"></i></span><span class="settings-nav-label">Font chữ</span></button>
         <button type="button" class="settings-nav-item" data-pane="agent"><span class="settings-nav-icon"><i data-icon="terminal"></i></span><span class="settings-nav-label">Agent</span></button>
-        <button type="button" class="settings-nav-item" data-pane="mcp"><span class="settings-nav-icon"><i data-icon="plug"></i></span><span class="settings-nav-label">MCP</span><span class="settings-nav-soon">sắp có</span></button>
+        <button type="button" class="settings-nav-item" data-pane="mcp"><span class="settings-nav-icon"><i data-icon="plug"></i></span><span class="settings-nav-label">MCP</span></button>
         <button type="button" class="settings-nav-item" data-pane="skill"><span class="settings-nav-icon"><i data-icon="spark"></i></span><span class="settings-nav-label">Skill</span><span class="settings-nav-soon">sắp có</span></button>
         <button type="button" class="settings-nav-item" data-pane="telegram"><span class="settings-nav-icon"><i data-icon="send"></i></span><span class="settings-nav-label">Telegram</span></button>
         <button type="button" class="settings-nav-item" data-pane="language"><span class="settings-nav-icon"><i data-icon="globe"></i></span><span class="settings-nav-label">Ngôn ngữ</span></button>
@@ -1070,8 +1103,16 @@
           </div>
         </div>
       </section>
-      <section class="settings-pane" data-pane="mcp" data-keys="mcp server công cụ tool">
-        <div class="settings-card box"><div class="soon"><i data-icon="plug"></i><b>MCP</b>Quản lý MCP server dùng chung cho các agent. Đang phát triển.</div></div>
+      <section class="settings-pane" data-pane="mcp" data-keys="mcp server công cụ tool team brain">
+        <div class="settings-card box">
+          <div class="settings-card-hdr"><h3>Team Brain</h3><small>MCP trên máy chủ của team, nối qua SSH. Từng box chọn project và bật tính năng trong Cài đặt nhóm › Team Brain.</small></div>
+          <div class="set-row" data-keys="máy chủ host server ip"><label for="tb-host">Máy chủ</label><input id="tb-host" class="f" placeholder="may-chu.local" autocomplete="off" spellcheck="false"></div>
+          <div class="set-row" data-keys="user ssh tài khoản"><label for="tb-user">User SSH</label><input id="tb-user" class="f" placeholder="ten-user" autocomplete="off" spellcheck="false"></div>
+          <div class="set-row" data-keys="ssh key khóa private"><label for="tb-key">SSH key</label><input id="tb-key" class="f" placeholder="/Users/ban/.ssh/teambrain" autocomplete="off" spellcheck="false"><small>Đường dẫn tuyệt đối tới private key admin cấp.</small></div>
+          <div class="set-row" data-keys="nhắc đẩy giờ báo cáo ngày 17:30"><label for="tb-remind">Nhắc đẩy lúc</label><input id="tb-remind" class="f" type="time" value="17:30"><small>Từ giờ này, box gắn dự án mà hôm nay bạn có nhắn nhưng chưa đẩy sẽ hiện nhắc ở banner và mục Cần bạn.</small></div>
+          <div class="set-row" data-keys="member id thành viên danh tính"><div class="set-label">Danh tính</div><small id="tb-identity">Bấm "Kiểm tra kết nối" để xem key này là ai trên Team Brain.</small></div>
+          <div class="set-row" data-keys="lưu kiểm tra kết nối"><div class="set-inline"><button id="tb-save" class="box press btn sm" type="button">Lưu</button><button id="tb-test" class="box press btn sm" type="button">Kiểm tra kết nối</button><small id="tb-msg"></small></div></div>
+        </div>
       </section>
       <section class="settings-pane" data-pane="skill" data-keys="skill kỹ năng">
         <div class="settings-card box"><div class="soon"><i data-icon="spark"></i><b>Skill</b>Quản lý skill dùng chung cho các agent. Đang phát triển.</div></div>

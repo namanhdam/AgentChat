@@ -15,7 +15,7 @@ const i18n = require('./i18n'), tr = i18n.t
 
 // Apps launched from Finder don't get the shell PATH, so claude/codex/agy wouldn't be found. (Windows apps inherit PATH.)
 if (process.platform !== 'win32') try {
-  const out = execFileSync(process.env.SHELL || '/bin/zsh', ['-ilc', 'printf "__PATH__%s" "$PATH"'], { encoding: 'utf8', timeout: 5000 })
+  const out = execFileSync(process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh'), ['-ilc', 'printf "__PATH__%s" "$PATH"'], { encoding: 'utf8', timeout: 5000 })
   process.env.PATH = out.split('__PATH__').pop()
 } catch {}
 
@@ -3255,6 +3255,58 @@ ipcMain.handle('pickCliPath', async (event, bin) => {
 ipcMain.handle('checkClis', (event, bin) => {
   validSender(event)
   return core.checkClis(core.accounts().filter(name => !bin || core.account(name)?.bin === bin))
+})
+// Cài đặt › Agent: sign an account in (name null = a new one, in the next free folder) or out, through the CLI's own
+// commands. Output goes to the page as it comes, so a link to open or a code to read shows up; what the user types (a code
+// the CLI asks for) goes to its stdin; an API key is written to stdin once and kept by the CLI, not by the app.
+const signIns = new Map() // account name → its running sign-in
+const signInEnv = acc => { const env = { ...acc.env }; delete env.ANTHROPIC_API_KEY; return env } // the key would stand in for the login
+ipcMain.handle('signIn', (event, bin, name, method, key = null) => {
+  validSender(event)
+  return apiCall(async () => {
+    name ??= core.nextAccount(bin)
+    const acc = core.account(name), args = acc?.bin === bin ? core.signInArgs(bin, method) : null
+    if (!args || method === 'logout') throw new Error(tr('Cách đăng nhập không hợp lệ'))
+    if (signIns.has(name)) throw new Error(tr('{name} đang đăng nhập', { name }))
+    if (method === 'apikey' && (typeof key !== 'string' || !/^\S{8,500}$/.test(key.trim()))) throw new Error(tr('API key không hợp lệ'))
+    const created = !fs.existsSync(acc.home)
+    if (created) fs.mkdirSync(acc.home, { recursive: true }) // codex refuses a CODEX_HOME that doesn't exist
+    const child = core.spawnCli(acc.file, args, { env: signInEnv(acc), stdio: ['pipe', 'pipe', 'pipe'] })
+    signIns.set(name, child)
+    const send = update => { if (win && !win.isDestroyed()) win.webContents.send('signIn', name, update) }
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => send({ text }))
+    child.stdin.on('error', () => {})
+    if (method === 'apikey') child.stdin.end(key.trim() + '\n')
+    const finish = async error => {
+      if (signIns.get(name) !== child) return
+      signIns.delete(name)
+      const r = (await core.checkClis([name])).accounts[name]
+      // a folder this sign-in made and nothing signed into: don't leave an empty account behind
+      if (created && !r?.ok) fs.rmSync(acc.home, { recursive: true, force: true })
+      send({ done: true, ok: !!r?.ok, error: r?.ok ? null : error || r?.error || null })
+    }
+    child.on('error', e => finish(e.code === 'ENOENT' ? tr('Không tìm thấy file chạy') : e.message))
+    child.on('close', () => finish(null))
+    return { name }
+  })
+})
+ipcMain.handle('signInInput', (event, name, text) => {
+  validSender(event)
+  const child = signIns.get(name)
+  if (!child || typeof text !== 'string') return false
+  child.stdin.write(text.replace(/[\r\n]+/g, '').slice(0, 2000) + '\n')
+  return true
+})
+ipcMain.handle('signInCancel', (event, name) => { validSender(event); signIns.get(name)?.kill(); return true })
+ipcMain.handle('signOut', (event, name) => {
+  validSender(event)
+  return apiCall(async () => {
+    const acc = core.account(name), args = acc && core.signInArgs(acc.bin, 'logout')
+    if (!args) throw new Error(tr('Tài khoản này không đăng xuất được từ app'))
+    const r = await core.cliOutput(acc.file, args, signInEnv(acc), 30000)
+    if (r.error || r.code) throw new Error(r.error || r.out.slice(-200) || `exit ${r.code}`)
+    return { account: (await core.checkClis([name])).accounts[name] } // not spread: its own ok would replace apiCall's
+  })
 })
 ipcMain.handle('sessions', (event, dir) => {
   validSender(event)

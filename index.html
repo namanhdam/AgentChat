@@ -117,7 +117,7 @@
   .set-row > label, .set-label { font-size: 13px; font-weight: 500; }
   .set-row small { color: var(--muted); font-size: 12px; }
   .set-inline { display: flex; align-items: center; gap: 10px; }
-  .set-inline select { flex: 1; min-width: 0; }
+  .set-inline select, .set-inline input.f { flex: 1; min-width: 0; }
   .set-inline input[type=range] { flex: 1; accent-color: var(--ink); }
   .set-value { min-width: 44px; text-align: right; font: 12.5px var(--mono); color: var(--muted); }
   .font-preview { font-size: var(--chat-size, 14px); padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
@@ -1029,6 +1029,7 @@
         <button type="button" class="settings-nav-item" data-pane="agent"><span class="settings-nav-icon"><i data-icon="terminal"></i></span><span class="settings-nav-label">Agent</span></button>
         <button type="button" class="settings-nav-item" data-pane="mcp"><span class="settings-nav-icon"><i data-icon="plug"></i></span><span class="settings-nav-label">MCP</span><span class="settings-nav-soon">sắp có</span></button>
         <button type="button" class="settings-nav-item" data-pane="skill"><span class="settings-nav-icon"><i data-icon="spark"></i></span><span class="settings-nav-label">Skill</span><span class="settings-nav-soon">sắp có</span></button>
+        <button type="button" class="settings-nav-item" data-pane="telegram"><span class="settings-nav-icon"><i data-icon="send"></i></span><span class="settings-nav-label">Telegram</span></button>
         <button type="button" class="settings-nav-item" data-pane="language"><span class="settings-nav-icon"><i data-icon="globe"></i></span><span class="settings-nav-label">Ngôn ngữ</span></button>
         <button type="button" class="settings-nav-item" data-pane="about"><span class="settings-nav-icon"><i data-icon="info"></i></span><span class="settings-nav-label">Giới thiệu</span></button>
       </div>
@@ -1074,6 +1075,28 @@
       </section>
       <section class="settings-pane" data-pane="skill" data-keys="skill kỹ năng">
         <div class="settings-card box"><div class="soon"><i data-icon="spark"></i><b>Skill</b>Quản lý skill dùng chung cho các agent. Đang phát triển.</div></div>
+      </section>
+      <section class="settings-pane" data-pane="telegram" data-keys="telegram bot điện thoại nhắn tin từ xa">
+        <div class="settings-card box">
+          <div class="settings-card-hdr"><h3>Telegram</h3><small>Nhắn với nhóm agent từ điện thoại qua bot Telegram của bạn</small></div>
+          <div class="set-row" data-keys="telegram bot token botfather">
+            <label for="telegram-token">Token của bot</label>
+            <div class="set-inline"><input id="telegram-token" class="f" type="password" autocomplete="off" spellcheck="false"></div>
+            <small>Tạo bot ở @BotFather rồi dán token vào đây. Mỗi token chỉ dùng được ở một chương trình tại một thời điểm.</small>
+          </div>
+          <div class="set-row" data-keys="telegram id user tài khoản người dùng được phép bảo mật allowed">
+            <label for="telegram-user">ID Telegram được phép</label>
+            <div class="set-inline"><input id="telegram-user" class="f" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="123456789"></div>
+            <small>Bot chỉ nghe tài khoản có ID này. Người khác nhắn cho bot chỉ nhận lại ID của chính họ; bạn cũng xem ID của mình bằng cách đó.</small>
+          </div>
+          <div class="set-row" data-keys="telegram lưu kết nối ngắt">
+            <div class="set-inline">
+              <button id="telegram-save" class="box press btn sm" type="button">Lưu</button>
+              <button id="telegram-off" class="box press btn sm" type="button" hidden>Ngắt kết nối</button>
+              <small id="telegram-status"></small>
+            </div>
+          </div>
+        </div>
       </section>
       <section class="settings-pane" data-pane="language" data-keys="language ngôn ngữ">
         <div class="settings-card box">

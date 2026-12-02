@@ -54,6 +54,10 @@ cần bạn quyết sẽ hiện ở một chỗ duy nhất là mục **Cần b�
 - Dán hoặc kéo ảnh vào ô soạn. Agent tự mở ảnh bằng công cụ của mình, và gửi lại được ảnh chụp màn hình.
 - Thu hồi tin bạn đã gửi. Lượt nào chỉ do tin đó gọi thì dừng lại, và agent bỏ qua tin đó từ lúc thu hồi.
 - Tìm trong lịch sử. Một folder có thể có nhiều box (`.chat`, `.chat2`, …).
+- Chat với nhóm từ điện thoại: trong **Cài đặt › Telegram**, dán token bot Telegram của bạn và nhập ID (dãy số) của
+  tài khoản Telegram của bạn. Tin của nhóm được chuyển về Telegram kèm định dạng và ảnh, lượt đang chạy có nút **Dừng**.
+  Tin hoặc ảnh bạn gửi ở đó vào không gian đang chọn (bấm nút tên không gian dưới ô nhập, hoặc dùng `/box`), còn Reply
+  thì vào không gian của tin được trả lời.
 
 **Quản lý công việc**
 - Bảng task do agent tự cập nhật, trạng thái đi từ cần làm, đang làm, chờ duyệt đến xong.
@@ -178,6 +182,10 @@ nhận cấu hình mới trước khi chạy lượt tiếp theo.
   symlink trỏ ra ngoài và file quá lớn đều bị từ chối.
 - Xem trước HTML tải từ một origin `agent-preview://` dùng một lần, trong `<iframe sandbox>`, với `script-src 'none'`,
   và mọi request ra ngoài đều bị chặn.
+- Bot Telegram chỉ nghe một tài khoản: ID (dãy số) bạn nhập trong Cài đặt. Chưa nhập ID thì bot không nghe ai, và người
+  khác nhắn cho bot chỉ nhận lại ID của chính họ. Token nằm trong thư mục dữ liệu của app (`telegram.json`, chỉ user
+  của bạn đọc được) và không bao giờ được gửi về trang. Khi đã nối bot, tin nhắn của mọi không gian đi qua máy chủ
+  Telegram.
 
 ## Phím tắt
 

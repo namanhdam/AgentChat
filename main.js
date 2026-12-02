@@ -849,6 +849,7 @@ async function post(dir, from, text, extra = {}, appendOptions = {}) {
   }
   logGenerations.set(root, appended.generation)
   win?.webContents.send('message', dir, appended.message, { generation: appended.generation, total: appended.total, totals: appended.totals })
+  telegramForward(root, appended.message)
   return { ...appended.message, ...(appended.taskError ? { taskError: appended.taskError } : {}) }
 }
 
@@ -946,7 +947,7 @@ function removeJob(job) {
   job.finished = true
   const i = jobs.indexOf(job)
   if (i >= 0) jobs.splice(i, 1)
-  if (job.headStarted) win?.webContents.send('status', job.dir, job.name, false, job.runId)
+  if (job.headStarted) { win?.webContents.send('status', job.dir, job.name, false, job.runId); telegramStatus(job, false) }
   const next = jobs.find(x => !x.finished && x.key === job.key)
   if (next && !next.headStarted) startHead(next)
   pump()
@@ -1503,6 +1504,7 @@ function startHead(job) {
   job.headStarted = true
   job.startedAt = Date.now() // the turn's timeout counts from here too
   win?.webContents.send('status', job.dir, job.name, true, job.runId)
+  telegramStatus(job, true)
   progress(job)
   try { job.timer = setTimeout(() => stopJob(job, 'timeout'), core.timeoutMinutes(job.agent) * 60000) }
   catch (e) { return void finishWaiting(job, 'error', e.message).catch(error => console.error(error)) }
@@ -2730,13 +2732,198 @@ ipcMain.handle('chainState', (event, dir, request) => {
     })
   })
 })
-ipcMain.handle('send', async (event, dir, text) => {
-  validSender(event)
+// The one way a message from the End-User enters a box: the composer, or Telegram below.
+async function userSend(dir, text) {
   const root = knownProject(dir), msg = await post(root, 'user', text)
   trustDeclined.delete(root) // a new message from the user may answer the config dialog differently
   // the message is posted: from here on a failure goes into the chat, never back to the input (resending would duplicate it)
   try { await route(root, msg, 0) } catch (e) { await post(root, 'system', tr('Chưa gọi được agent: {error}', { error: e.message }), { kind: 'route-error' }) }
   scheduleSummary(root).catch(e => console.error(e))
+}
+ipcMain.handle('send', async (event, dir, text) => { validSender(event); await userSend(dir, text) })
+
+// ---- Telegram: chat with the team from a phone. Cài đặt › Telegram takes the token of the user's own bot (@BotFather) and
+// the numeric ID of the one Telegram account it listens to; the app long-polls the Bot API. Anyone can find a bot and
+// write to it, so without that ID nobody is heard, and nothing a sender shows (name, username) is ever trusted.
+// userData/telegram.json = { token, user, dir }. In userData, not .chat/: agents can write .chat.
+// ponytail: one account. A list of IDs needs the Reply map and the status messages kept per chat.
+const telegramFile = () => path.join(app.getPath('userData'), 'telegram.json')
+const telegramSent = new Map() // Telegram message id → folder, so a Reply reaches that box; in memory: after a restart it goes to the current box
+const telegramRuns = new Map() // runId → the "⏳ … đang làm việc" message of a running turn (a promise of it), deleted when the turn ends
+const TELEGRAM_QUIET = new Set(['summary', 'task-status', 'task-status-note', 'session-rotated']) // bookkeeping, not worth a phone notification
+const telegramTold = new Set() // accounts already told they are not the allowed one: one answer each, not one per message
+let telegram = { token: '', user: null, dir: null }, telegramBot = '', telegramError = '', telegramPoll = null, telegramQueue = Promise.resolve()
+const telegramState = () => ({ connected: !!telegram.token, bot: telegramBot, user: telegram.user, error: telegramError }) // never the token
+const telegramOn = () => !!telegram.token && telegram.user != null
+const emitTelegram = () => { if (win && !win.isDestroyed()) win.webContents.send('telegram', telegramState()) }
+function saveTelegram() {
+  if (telegram.token || telegram.user != null) { core.atomicWrite(telegramFile(), JSON.stringify(telegram)); fs.chmodSync(telegramFile(), 0o600) } else fs.rmSync(telegramFile(), { force: true })
+  emitTelegram()
+}
+const boxName = dir => core.boxes(dir).find(box => box.chat === core.chatName(dir))?.name || path.basename(dir)
+// The Bot API goes through a session of its own: the default one refuses every request that isn't the app's page or a file
+// of an HTML preview (onBeforeRequest below), and that lock stays as it is. Not Node's fetch: Chromium's network stack,
+// so the system proxy applies.
+const telegramFetch = (...args) => session.fromPartition('telegram').fetch(...args)
+async function telegramApi(method, body, signal) {
+  const form = body instanceof FormData // a file upload sets its own multipart header
+  const response = await telegramFetch(`https://api.telegram.org/bot${telegram.token}/${method}`,
+    { method: 'POST', headers: form ? {} : { 'Content-Type': 'application/json' }, body: form ? body : JSON.stringify(body), signal })
+  const data = await response.json()
+  if (!data.ok) throw Object.assign(new Error(data.description || `HTTP ${response.status}`), { status: response.status, retryAfter: data.parameters?.retry_after })
+  return data.result
+}
+// What the app says to the phone goes through one queue, so it arrives in the order it was said. A send that Telegram
+// rate-limits (429: it says how long to wait) or that fails on the network is tried again; any other refusal is final.
+const telegramDo = task => telegramQueue = telegramQueue.then(task).catch(e => { console.error('telegram:', e.message); return null })
+async function telegramRetry(method, body) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await telegramApi(method, body) } catch (e) {
+      if (attempt >= 4 || (e.status && e.status !== 429)) throw e
+      await new Promise(resolve => setTimeout(resolve, (e.retryAfter ?? 3) * 1000))
+    }
+  }
+}
+const telegramKeep = (sent, root) => { // which space a sent message belongs to, for Reply
+  if (!sent || !root) return sent
+  telegramSent.set(sent.message_id, root)
+  if (telegramSent.size > 500) telegramSent.delete(telegramSent.keys().next().value)
+  return sent
+}
+// One message. Without html the text goes as written: the app's own notices, where a box name must not turn into markup.
+function telegramPost(text, { html = null, root = null, ...extra } = {}) {
+  const message = { chat_id: telegram.user, link_preview_options: { is_disabled: true }, ...extra } // a private chat has its user's ID
+  return telegramDo(async () => {
+    const plain = () => telegramRetry('sendMessage', { ...message, text })
+    // markup Telegram can't parse (400) must not cost the message: it goes again as written
+    return telegramKeep(html == null ? await plain() : await telegramRetry('sendMessage', { ...message, text: html, parse_mode: 'HTML' })
+      .catch(e => { if (e.status !== 400) throw e; return plain() }), root)
+  })
+}
+function telegramPhoto(root, href, caption) {
+  const chat = telegram.user
+  telegramDo(async () => {
+    const image = await core.readImage(root, href) // inside the project, an image, at most 10 MiB
+    if (!image.ok || image.mime === core.IMAGE_MIME.svg) return
+    const form = field => {
+      const data = new FormData()
+      data.set('chat_id', String(chat)); data.set('caption', caption.slice(0, 1000)); data.set(field, new Blob([image.bytes], { type: image.mime }), image.name)
+      return data
+    }
+    // a picture too tall or too heavy for a Telegram photo (400) goes as a file
+    telegramKeep(await telegramRetry('sendPhoto', form('photo')).catch(e => { if (e.status !== 400) throw e; return telegramRetry('sendDocument', form('document')) }), root)
+  })
+}
+// Called by post(): what the team and the app say goes to the phone, Markdown rendered, pictures after the text. The
+// End-User's own messages don't echo back.
+function telegramForward(root, msg) {
+  if (!telegramOn() || msg.from === 'user' || TELEGRAM_QUIET.has(msg.kind) || (msg.kind === 'merge' && !msg.error) || !String(msg.text || '').trim()) return
+  const head = `[${boxName(root)}]${msg.from === 'system' ? '' : ' ' + msg.from}`
+  core.telegramParts(msg.text.trim()).forEach((part, i) => telegramPost(i ? part : `${head}\n${part}`, { html: core.telegramHtml(part, i ? '' : head), root }))
+  for (const [, alt, href] of msg.text.matchAll(/!\[([^\]]*)\]\(([^)\s]+)\)/g)) telegramPhoto(root, href, alt)
+}
+// Called when a turn starts and ends: a silent "đang làm việc" message carries the Stop button and goes away with the turn.
+function telegramStatus(job, running) {
+  const chat_id = telegram.user, status = telegramRuns.get(job.runId)
+  if (running) {
+    if (telegramOn() && job.kind !== 'summary') telegramRuns.set(job.runId, telegramPost(tr('⏳ [{box}] @{agent} đang làm việc…', { box: boxName(job.root), agent: job.name }),
+      { root: job.root, disable_notification: true, reply_markup: { inline_keyboard: [[{ text: '🛑 ' + tr('Dừng'), callback_data: 'stop:' + job.runId }]] } }))
+    return
+  }
+  telegramRuns.delete(job.runId)
+  status?.then(sent => sent && telegramDo(() => telegramRetry('deleteMessage', { chat_id, message_id: sent.message_id })))
+}
+function telegramCallback(query) { // the Stop button: same as Dừng in the app
+  if (!telegramOn() || query.from?.id !== telegram.user) return
+  const job = jobs.find(item => 'stop:' + item.runId === query.data), stopping = !!job && stopJob(job, 'stopped')
+  telegramDo(() => telegramApi('answerCallbackQuery', { callback_query_id: query.id, text: stopping ? tr('Đang dừng @{agent}…', { agent: job.name }) : tr('Lượt này đã kết thúc.') }))
+}
+async function telegramDownload(fileId) {
+  const { file_path } = await telegramApi('getFile', { file_id: fileId })
+  const response = await telegramFetch(`https://api.telegram.org/file/bot${telegram.token}/${file_path}`)
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+async function telegramMessage(message) {
+  const text = String(message?.text ?? message?.caption ?? '').trim()
+  const photo = message?.photo?.at(-1) || (/^image\//.test(message?.document?.mime_type) ? message.document : null) // the largest size, or an image sent as a file
+  if (message?.chat?.type !== 'private' || (!text && !photo)) return
+  const sender = message.from?.id
+  if (telegram.user == null || sender !== telegram.user) { // not the allowed account: it only learns its own ID, which is how the owner finds the number to enter
+    if (sender == null || telegramTold.has(sender)) return
+    if (telegramTold.size >= 1000) telegramTold.clear()
+    telegramTold.add(sender)
+    return telegramApi('sendMessage', { chat_id: message.chat.id, text: tr('ID Telegram của bạn: {id}. Bot này chỉ nghe tài khoản có ID đã nhập trong Cài đặt › Telegram của Agent Chat.', { id: sender }) })
+  }
+  const list = projects(), current = () => list.includes(telegram.dir) ? telegram.dir : list[0]
+  const command = !photo && /^\/(box|start|help)(?:@\w+)?(?:\s+(.*))?$/s.exec(text) // any other text, even one that starts with /, is for the team
+  const button = !photo && /^(?:✅|📦) (\d+)\. (.+)$/s.exec(text) // a tap on the keyboard under the input: "📦 2. name"
+  if (command || button) {
+    // the spaces may have changed since that keyboard was sent, so a button's name decides, its number only among equal names
+    const pick = button ? [list[button[1] - 1], ...list].find(dir => dir && boxName(dir) === button[2]) : command[1] === 'box' ? list[Number(command[2]) - 1] : null
+    if (pick) { telegram.dir = pick; saveTelegram() }
+    // the spaces as buttons under the input, two a row, the selected one ticked; every answer here brings it up to date
+    const buttons = list.map((dir, i) => ({ text: `${dir === current() ? '✅' : '📦'} ${i + 1}. ${boxName(dir)}` }))
+    const reply_markup = list.length ? { keyboard: buttons.flatMap((_, i) => i % 2 ? [] : [buttons.slice(i, i + 2)]), resize_keyboard: true, is_persistent: true } : { remove_keyboard: true }
+    return telegramPost(pick ? `👉 ${boxName(pick)}`
+      : command && command[1] !== 'box' ? tr('Nhắn tin hoặc gửi ảnh cho nhóm ở không gian đang chọn; Reply một tin để gửi vào không gian của tin đó. Bấm một nút bên dưới để đổi không gian.')
+      : list.map((dir, i) => `${dir === current() ? '👉' : '▫️'} ${i + 1}. ${boxName(dir)}`).join('\n') + '\n\n' + tr('Bấm một nút bên dưới hoặc gõ /box <số> để đổi không gian.'), { reply_markup })
+  }
+  const dir = telegramSent.get(message.reply_to_message?.message_id) || current()
+  if (!dir) return telegramPost(tr('Chưa có không gian nào trong Agent Chat.'))
+  const failed = e => telegramPost(`[${path.basename(dir)}] ${e.message}`)
+  try {
+    // a photo is saved the way a pasted one is and named in the message. ponytail: an album arrives as one message per photo
+    const body = photo ? [text, tr('![ảnh]({file})', { file: core.saveImage(knownProject(dir), await telegramDownload(photo.file_id)) })].filter(Boolean).join('\n') : text
+    // not awaited: a turn may wait on a dialog. Once posted, a failure goes into the chat and telegramForward brings it back.
+    userSend(dir, body).catch(failed)
+  } catch (e) { failed(e) }
+}
+function pollTelegram() {
+  telegramPoll?.abort()
+  const poll = telegramPoll = new AbortController()
+  telegramBot = telegramError = ''
+  emitTelegram()
+  if (telegram.token) (async () => {
+    for (let offset = 0; !poll.signal.aborted;) {
+      try {
+        if (!telegramBot) {
+          telegramBot = (await telegramApi('getMe', {}, poll.signal)).username
+          emitTelegram()
+          // Telegram's own "/" menu. Default scope, like other programs that may run this bot: whichever started last owns the menu
+          telegramApi('setMyCommands', { commands: [{ command: 'box', description: tr('Xem và chọn không gian') }, { command: 'help', description: tr('Hướng dẫn sử dụng') }] }, poll.signal)
+            .catch(e => console.error('telegram:', e.message))
+        }
+        // asking with the next offset is what confirms the previous batch, so a restart doesn't replay it
+        const updates = await telegramApi('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] }, poll.signal)
+        if (telegramError) { telegramError = ''; emitTelegram() }
+        for (const update of updates) {
+          offset = update.update_id + 1
+          try { if (update.callback_query) telegramCallback(update.callback_query); else await telegramMessage(update.message) } catch (e) { console.error('telegram:', e) }
+        }
+      } catch (e) {
+        if (poll.signal.aborted) return
+        telegramError = e.message
+        emitTelegram()
+        if (e.status === 401 || e.status === 404) return // not a bot's token: wait for another one
+        await new Promise(resolve => setTimeout(resolve, 5000)) // offline, or another program polls this bot (409): try again
+      }
+    }
+  })()
+}
+ipcMain.handle('telegram', event => { validSender(event); return telegramState() })
+ipcMain.handle('setTelegram', (event, request) => { // { token?, user? }: a field left out keeps its value; token '' disconnects
+  validSender(event)
+  const token = request?.token == null ? telegram.token : String(request.token).trim()
+  const user = request?.user == null ? String(telegram.user ?? '') : String(request.user).trim()
+  if (token && !/^\d+:[\w-]+$/.test(token)) throw new Error(tr('Token không hợp lệ')) // it becomes part of a URL
+  if (user && !/^[1-9]\d{0,15}$/.test(user)) throw new Error(tr('ID Telegram là một dãy số, ví dụ 123456789'))
+  const restart = token !== telegram.token
+  telegram = { token, user: user ? Number(user) : null, dir: telegram.dir }
+  telegramTold.clear() // whoever was turned away may be the account just allowed
+  saveTelegram()
+  if (restart) pollTelegram()
+  return telegramState()
 })
 // Taking a message back: agents get "(tin đã được thu hồi)" in its place from now on, and turns that only this message asked
 // for stop (waiting or running). Turns it set off further down a chain keep going; they see the note in the log.
@@ -3318,6 +3505,8 @@ else app.whenReady().then(() => {
     if (answer !== 1) event.preventDefault()
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  try { telegram = { ...telegram, ...JSON.parse(fs.readFileSync(telegramFile(), 'utf8')) } } catch {}
+  pollTelegram()
   win.loadFile('index.html').then(() => win.webContents.on('will-navigate', event => { event.preventDefault(); closeCurrentPreview() }))
   app.on('second-instance', () => { if (win.isMinimized()) win.restore(); win.show(); win.focus() })
 })

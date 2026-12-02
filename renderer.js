@@ -225,6 +225,7 @@ const ICONS = {
   type: '<path d="M5 7V5h14v2M9.5 19h5M12 5v14"/>',
   terminal: '<path d="m5 7 5 5-5 5M12 18h7"/>',
   plug: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0Z"/><path d="M12 17v5"/>',
+  send: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z"/>',
   spark: '<path d="M12 3.5 14 10l6.5 2-6.5 2-2 6.5-2-6.5-6.5-2 6.5-2Z"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
@@ -4895,6 +4896,24 @@ for (const item of document.querySelectorAll('#app-settings-nav .settings-nav-it
 $('#app-settings-search').oninput = filterAppSettings
 $('#app-settings-btn').onclick = () => openAppSettings()
 $('#app-settings-close').onclick = () => $('#app-settings').close()
+
+// Cài đặt › Telegram: main keeps the token and never sends it back; the page shows the allowed ID and the state of the connection
+function showTelegram(state) {
+  $('#telegram-token').placeholder = state.connected ? tr('Đã lưu token · dán token khác để đổi bot') : '123456789:AAE…'
+  if (document.activeElement !== $('#telegram-user')) $('#telegram-user').value = state.user ?? ''
+  $('#telegram-off').hidden = !state.connected
+  $('#telegram-status').textContent = state.error ? tr('Lỗi Telegram: {error}', { error: state.error })
+    : !state.connected ? tr('Chưa kết nối')
+    : !state.bot ? tr('Đang kết nối…')
+    : state.user ? tr('Đã kết nối @{bot} · chỉ nghe tài khoản có ID {user}', { bot: state.bot, user: state.user })
+    : tr('Đã kết nối @{bot} · chưa nhập ID được phép nên bot chưa nghe ai', { bot: state.bot })
+}
+const setTelegram = request => api.setTelegram(request).then(state => { $('#telegram-token').value = ''; showTelegram(state) })
+  .catch(e => showToast(e.message.replace(/^.*?Error: /, '')))
+$('#telegram-save').onclick = () => setTelegram({ token: $('#telegram-token').value.trim() || undefined, user: $('#telegram-user').value }) // no new token: keep the saved one
+$('#telegram-off').onclick = () => setTelegram({ token: '' })
+api.on('telegram', showTelegram)
+api.telegram().then(showTelegram).catch(() => {})
 
 // theme: one fixed button cycles Theo hệ thống → Sáng → Tối; main applies it natively and remembers it
 const THEME_ICON = {

@@ -54,6 +54,11 @@ own Git worktrees and report back in the chat. Anything that needs your decision
 - Paste or drop images into the composer. Agents open them with their own tools and can post screenshots back.
 - Retract a message you sent. Turns started only by that message stop, and agents skip it from then on.
 - Search the history, and keep several boxes (`.chat`, `.chat2`, …) on the same folder.
+- Chat with the team from your phone: in **Settings › Telegram**, paste the token of your own Telegram bot and enter
+  the numeric ID of your Telegram account. What the team says is forwarded to Telegram with its
+  formatting and pictures, and a running turn shows a **Stop** button. A message or photo you send there goes to the
+  selected space (tap a space's button under the input, or use `/box`), and a reply goes to the space of the message
+  you replied to.
 
 **Work management**
 - A task board the agents update themselves, with statuses from to-do to review and done.
@@ -180,6 +185,10 @@ the app asks you to confirm the new configuration before the next turn runs.
   refuse `..`, symlinks that point outside, and oversized files.
 - HTML previews load from a one-time `agent-preview://` origin in an `<iframe sandbox>`, with `script-src 'none'`
   and every outside request blocked.
+- The Telegram bot listens to one account only: the numeric ID you entered in Settings. Until an ID is entered it
+  listens to nobody, and anyone else who writes to it gets back only their own ID. The token stays in the app's data
+  folder (`telegram.json`, readable by your user only) and is never sent to the page. Once a bot is connected, the
+  messages of every space go through Telegram's servers.
 
 ## Keyboard shortcuts
 

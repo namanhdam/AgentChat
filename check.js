@@ -10,6 +10,17 @@ assert.deepStrictEqual(core.mentions('@dev-fe làm UI', t, 'pm').map(a => a.name
 assert.deepStrictEqual(core.mentions('@DEV, @pm ok', t, 'pm').map(a => a.name), ['dev']) // case-insensitive, never self
 assert.deepStrictEqual(core.mentions('email a@devx.com', t, 'pm'), [])
 
+// Telegram: chat Markdown → the Bot API's few tags (raw HTML escaped, code kept as written, a project path shown after its
+// text); a long message is cut at line ends and a code fence cut in two is closed and opened again
+{
+  const F = '`'.repeat(3)
+  assert.strictEqual(core.telegramHtml(`# Tựa\n\n- **a** <b>\n- [web](https://x.y/?a=1&b=2) [file](reports/x.md)\n\n1. một\n\n${F}js\na < b\n\n\n\nc | \n${F}\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n> trích`, '[box] pm'),
+    '<b>[box] pm</b>\n<b>Tựa</b>\n\n• <strong>a</strong> &lt;b&gt;\n• <a href="https://x.y/?a=1&amp;b=2">web</a> file (reports/x.md)\n\n1. một\n\n'
+    + '<pre><code class="language-js">a &lt; b\n\n\n\nc | </code></pre>\n\n<b>A</b> | <b>B</b>\n1 | 2\n\n<blockquote>trích</blockquote>')
+  assert.deepStrictEqual(core.telegramParts(`đầu\n${F}js\n${'xx\n'.repeat(6)}${F}\ncuối`, 14), [`đầu\n${F}js\nxx\n${F}`, `${F}\nxx\nxx\nxx\n${F}`, `${F}\nxx\nxx\n${F}`, 'cuối'])
+  assert.deepStrictEqual([core.telegramParts('x'.repeat(25), 10).map(part => part.length), core.telegramParts(' \n')], [[10, 10, 5], []])
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-'))
 core.init(dir)
 const promptOf = async (d, agent, session = null) => (await core.promptIndexed(d, agent, session)).text
@@ -2524,7 +2535,7 @@ async function mainHarness() {
   const loadMain = () => {
     const file = require.resolve('./main'), m = new Module(file, module)
     m.filename = file; m.paths = module.paths; require.cache[file] = m
-    m._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports = { newChain, ask, jobs, orphans, activeChains, recordChainTurn, route, getChainView, saveStopRecord, sourceRef, withGitLock, mergeWorkers, prepareWorkspace, startWorkspace, commitWorkspace, processMerge };', file)
+    m._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports = { newChain, ask, jobs, orphans, activeChains, recordChainTurn, route, getChainView, saveStopRecord, sourceRef, withGitLock, mergeWorkers, prepareWorkspace, startWorkspace, commitWorkspace, processMerge, post };', file)
     return m.exports
   }
 
@@ -3879,6 +3890,140 @@ out({ type: 'result', subtype: 'success', is_error: false, result: text, session
     dialogAnswer = 0
     console.log('ok (T58 source dedupe, retry race, guarded recovery & preserved history)')
   }
+  { // Telegram: a bot token and the one allowed account's ID in Cài đặt; that account's messages and photos enter a space as the End-User, what the space says goes back
+    const calls = [], inbox = [], refusals = [] // refusals: answers the fake Bot API gives once, { method, status, description, parameters }
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
+    let wake = null, uid = 0
+    // the Bot API, reachable only through the app's own 'telegram' session: the default session blocks every outside request
+    session.fromPartition = partition => assert.strictEqual(partition, 'telegram') || { fetch: async (url, { body, signal } = {}) => { // getUpdates is a long poll that waits for push()
+      if (url === 'https://api.telegram.org/file/bot123:abc/photos/p.png') return { ok: true, status: 200, arrayBuffer: async () => Uint8Array.from(png).buffer }
+      assert.ok(url.startsWith('https://api.telegram.org/bot123:abc/'), url)
+      const method = url.split('/').pop(), reply = (status, data) => ({ status, json: async () => data }), ok = result => reply(200, { ok: true, result })
+      if (method === 'getUpdates') {
+        if (!inbox.length) await new Promise((resolve, reject) => { wake = resolve; signal.addEventListener('abort', () => reject(new Error('aborted'))) })
+        return ok(inbox.splice(0))
+      }
+      calls.push([method, body instanceof FormData ? Object.fromEntries(body) : JSON.parse(body)])
+      const refusal = refusals.findIndex(r => r.method === method)
+      if (refusal >= 0) { const [{ status, description, parameters }] = refusals.splice(refusal, 1); return reply(status, { ok: false, description, parameters }) }
+      if (method === 'getMe') return ok({ username: 'qa_bot' })
+      if (method === 'getFile') return ok({ file_path: 'photos/p.png' })
+      return ok(/^send/.test(method) ? { message_id: 100 + calls.length } : true)
+    } }
+    const push = update => { inbox.push({ update_id: ++uid, ...update }); wake?.(); wake = null }
+    const tg = (text, chat = 7, extra = {}) => push({ message: { message_id: uid + 1, chat: { id: chat, type: 'private' }, from: { id: chat, first_name: 'An', username: 'an' }, text, ...extra } }) // 9 poses as the owner: same name
+    const of = method => calls.filter(c => c[0] === method).map(c => c[1])
+    const said = () => of('sendMessage').filter(m => m.chat_id === 7 && !m.reply_markup?.inline_keyboard), texts = () => said().map(m => m.text) // to the owner, without the "đang làm việc" status messages
+    const keys = message => message.reply_markup.keyboard.flat().map(key => key.text) // the spaces as buttons under the input
+    // a second space whose team was never confirmed in the app: with the trust dialog declined no agent runs, the refusal goes into its chat
+    const b = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-tg-'))), name = path.basename(b)
+    fs.mkdirSync(path.join(b, '.chat')); fs.writeFileSync(path.join(b, '.chat/agents.json'), JSON.stringify([{ name: 'pm', role: 'x', cli: 'codex' }])); fs.writeFileSync(path.join(b, '.chat/memory.md'), '')
+    const spaces = [...JSON.parse(fs.readFileSync(path.join(userData, 'projects.json'), 'utf8')), b]
+    fs.writeFileSync(path.join(userData, 'projects.json'), JSON.stringify(spaces))
+    const blog = () => { try { return fs.readFileSync(path.join(b, '.chat/log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) } catch { return [] } }
+    const file = path.join(userData, 'telegram.json'), saved = () => JSON.parse(fs.readFileSync(file, 'utf8')), off = { connected: false, bot: '', user: null, error: '' }
+
+    assert.deepStrictEqual(await call('telegram'), off)
+    assert.throws(() => call('setTelegram', { token: '123:abc/../x' }), /Token/) // the token becomes part of a URL
+    assert.throws(() => call('setTelegram', { token: '123:abc', user: '7 or 9' }), /ID/)
+    assert.deepStrictEqual(await call('setTelegram', { token: '123:abc' }), { ...off, connected: true })
+    await waitFor('telegram: getMe', async () => (await call('telegram')).bot === 'qa_bot' && of('setMyCommands').length === 1)
+    assert.deepStrictEqual(of('setMyCommands')[0].commands.map(c => c.command), ['box', 'help']) // Telegram's own "/" menu
+    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600)
+    assert.ok(!JSON.stringify(await call('telegram')).includes('123:abc'), 'telegram: token không được về trang')
+
+    // anyone can write to a bot: until the user enters an ID nobody is heard, whatever name the sender shows. A sender only
+    // learns their own ID (once), no dialog asks the user anything, and nothing enters a space
+    const asked = dialogs
+    tg('/start', 9); tg('cho tôi vào', 9); tg('/start')
+    await waitFor('telegram: báo ID cho người gửi', () => of('sendMessage').length === 2)
+    assert.deepStrictEqual(of('sendMessage').map(m => [m.chat_id, /\b\d\b/.exec(m.text)[0]]), [[9, '9'], [7, '7']])
+    assert.deepStrictEqual([dialogs, saved().user, blog()], [asked, null, []])
+    calls.length = 0
+    // the allowed ID is the user's to enter; the token stays and the poll isn't started again
+    assert.strictEqual((await call('setTelegram', { user: '7' })).user, 7)
+    assert.deepStrictEqual([saved().token, saved().user, of('getMe').length], ['123:abc', 7, 0])
+    tg('/start')
+    await waitFor('telegram: hướng dẫn', () => texts().length === 1)
+    assert.strictEqual(said()[0].parse_mode, undefined) // the app's own notices go as written
+    assert.ok(keys(said()[0]).length === spaces.length && keys(said()[0])[0].startsWith('✅ 1. ') && keys(said()[0]).at(-1) === `📦 ${spaces.length}. ${name}`, String(keys(said()[0])))
+    dialogAnswer = 0 // from here on a dialog is the config-trust one of b: declined
+
+    tg(`/box ${spaces.length}`)
+    await waitFor('telegram: /box', () => saved().dir === b && texts().length === 2)
+    assert.deepStrictEqual([texts()[1], keys(said()[1]).at(-1)], [`👉 ${name}`, `✅ ${spaces.length}. ${name}`]) // the keyboard comes back with the new tick
+    // another account is still not heard; the owner's message enters the selected space, and that space's answer comes back under its name
+    tg('người lạ', 9); tg('/tmp/a.txt bị lỗi') // only /box, /start and /help are commands: a path is a message for the team
+    await waitFor('telegram: lời từ chối về điện thoại', () => texts().length === 3)
+    assert.deepStrictEqual(blog().map(m => m.from), ['user', 'system'])
+    assert.ok(blog()[0].text === '/tmp/a.txt bị lỗi' && /chưa được xác nhận/.test(blog()[1].text), blog()[1].text)
+    assert.ok(said()[2].parse_mode === 'HTML' && texts()[2].startsWith(`<b>[${name}]</b>\n`) && /chưa được xác nhận/.test(texts()[2]), texts()[2])
+
+    // the team's messages arrive rendered; bookkeeping and the End-User's own messages don't. Rate-limited (429): sent again
+    refusals.push({ method: 'sendMessage', status: 429, description: 'Too Many Requests: retry after 0', parameters: { retry_after: 0 } })
+    await internals.post(b, 'system', 'ghi chú', { kind: 'task-status-note' }); await internals.post(b, 'user', 'gõ ở máy'); await internals.post(b, 'pm', '**Chào** bạn <3')
+    await waitFor('telegram: tin của pm sau 429', () => texts().length === 5)
+    assert.deepStrictEqual(texts().slice(3), Array(2).fill(`<b>[${name}] pm</b>\n<strong>Chào</strong> bạn &lt;3`))
+    // markup Telegram refuses (400) doesn't cost the message: it goes again as written
+    refusals.push({ method: 'sendMessage', status: 400, description: "Bad Request: can't parse entities" })
+    await internals.post(b, 'pm', 'x *y')
+    await waitFor('telegram: gửi lại dạng chữ thuần', () => texts().length === 7)
+    assert.deepStrictEqual([said()[5].parse_mode, said()[6].parse_mode, texts()[6]], ['HTML', undefined, `[${name}] pm\nx *y`])
+    const pmMessage = 100 + calls.length // the id the fake API gave that last message
+
+    // a photo from the phone is saved like a pasted one and named in the message (the largest size is the one fetched)
+    tg(undefined, 7, { photo: [{ file_id: 'small' }, { file_id: 'big' }], caption: 'xem ảnh này' })
+    await waitFor('telegram: ảnh vào box', () => blog().some(m => m.from === 'user' && m.text.startsWith('xem ảnh này\n')) && texts().length === 8)
+    const picture = /^xem ảnh này\n!\[[^\]]*\]\((\.chat\/attachments\/img-[0-9a-f]+\.png)\)$/.exec(blog().find(m => m.text.startsWith('xem ảnh này')).text)?.[1]
+    assert.ok(picture && fs.readFileSync(path.join(b, picture)).equals(png), 'telegram: ảnh phải nằm trong attachments của box')
+    assert.deepStrictEqual(of('getFile'), [{ file_id: 'big' }])
+    // a picture an agent posts follows its text; one Telegram won't take as a photo (400) goes as a file
+    await internals.post(b, 'pm', `Đây:\n![Màn hình](${picture})`)
+    await waitFor('telegram: ảnh của agent', () => of('sendPhoto').length === 1)
+    assert.ok(texts()[8].includes('🖼 Màn hình'), texts()[8])
+    assert.deepStrictEqual([of('sendPhoto')[0].chat_id, of('sendPhoto')[0].caption, of('sendPhoto')[0].photo.size], ['7', 'Màn hình', png.length])
+    refusals.push({ method: 'sendPhoto', status: 400, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' })
+    await internals.post(b, 'pm', `![Dài](${picture})`)
+    await waitFor('telegram: ảnh gửi dạng file', () => of('sendDocument').length === 1)
+    assert.strictEqual(of('sendDocument')[0].document.size, png.length)
+
+    // a Reply goes to the space of the message replied to, whichever space is selected
+    tg(keys(said()[1])[0]) // a tap on the first space's button sends its text, "📦 1. name"
+    await waitFor('telegram: bấm nút không gian 1', () => saved().dir === spaces[0])
+    tg(`📦 99. ${name}`) // a keyboard from before the list changed: the name decides, not the number
+    await waitFor('telegram: nút cũ chọn theo tên', () => saved().dir === b)
+    tg('📦 1. không còn'); tg('/box') // a space that is gone selects nothing; /box lists them
+    await waitFor('telegram: /box liệt kê', () => texts().at(-1).includes(`👉 ${spaces.length}. ${name}`) && texts().at(-2).includes(`👉 ${spaces.length}. ${name}`))
+    tg(keys(said()[1])[0])
+    await waitFor('telegram: về không gian 1', () => saved().dir === spaces[0])
+    tg('trả lời pm', 7, { reply_to_message: { message_id: pmMessage } })
+    await waitFor('telegram: Reply vào đúng không gian', () => { const at = blog().findIndex(m => m.text === 'trả lời pm'); return at >= 0 && blog().slice(at + 1).some(m => m.from === 'system') })
+
+    // a running turn shows a silent message with a Stop button; pressing it stops the turn, and the message goes with it
+    core.trustConfig(b, core.configTrust(b).texts)
+    process.env.FAKE_SLOW_MS = '30000'
+    const statuses = () => of('sendMessage').filter(m => m.reply_markup?.inline_keyboard), earlier = statuses().length
+    tg('làm đi', 7, { reply_to_message: { message_id: pmMessage } })
+    const status = await waitFor('telegram: tin đang làm việc', () => statuses()[earlier])
+    const button = status.reply_markup.inline_keyboard[0][0], statusId = 101 + calls.findIndex(c => c[1] === status)
+    assert.ok(status.disable_notification && status.text.includes(`[${name}] @pm`) && /^stop:[0-9a-f-]{36}$/.test(button.callback_data), JSON.stringify(status))
+    push({ callback_query: { id: 'q0', from: { id: 9 }, data: button.callback_data } }) // not the paired account: ignored
+    push({ callback_query: { id: 'q1', from: { id: 7 }, data: button.callback_data } })
+    await waitFor('telegram: dừng lượt', () => blog().some(m => m.outcome === 'stopped') && of('deleteMessage').some(d => d.message_id === statusId))
+    delete process.env.FAKE_SLOW_MS
+    assert.deepStrictEqual(of('answerCallbackQuery').map(a => a.callback_query_id), ['q1'])
+    assert.ok(of('deleteMessage').every(d => d.chat_id === 7))
+    push({ callback_query: { id: 'q2', from: { id: 7 }, data: button.callback_data } }) // pressed again after the turn: nothing left to stop
+    await waitFor('telegram: bấm Dừng khi lượt đã xong', () => of('answerCallbackQuery').length === 2)
+
+    const count = calls.length
+    assert.deepStrictEqual(of('sendMessage').filter(m => m.chat_id !== 7).map(m => m.chat_id), [9], 'telegram: người lạ chỉ được báo ID một lần sau mỗi lần đổi cài đặt')
+    assert.deepStrictEqual(await call('setTelegram', { token: '' }), { ...off, user: 7 }) // the ID is no secret: it stays for the next bot
+    assert.deepStrictEqual(saved(), { token: '', user: 7, dir: spaces[0] })
+    await internals.post(b, 'pm', 'không còn ai nghe'); await new Promise(r => setTimeout(r, 100))
+    assert.strictEqual(calls.length, count)
+    console.log('ok (telegram: allowed ID only, command menu, space keyboard, Markdown, 429 retry, photos both ways, Reply, Stop button, disconnect)')
+  }
   console.log('ok (main harness end)') // mainChecks requires this line: a hung await empties the event loop and exits 0 silently
 }
 // Cài đặt › CLI Agent: a scan lists each real file once, PATH first and executables only; a check reads the version and
@@ -4201,7 +4346,7 @@ function i18nProblems() {
   const VI_LETTERS = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i
   const VI_PLAIN = /\b(xem|tin|theo|trong|khi|cho|sang|nhanh|ghi|hay|voi|nay|lai|tim|cua|mot)\b/i // Vietnamese words with no diacritics
   const HTML_SAME = new Set(['Agent Chat', 'MCP', 'Skill', 'Agent', 'agent', 'Timeline', 'Font', 'claude', 'codex', 'agy', 'gemini', 'qwen', 'kimi',
-    'copilot', 'cursor-agent', 'Gemini CLI · Google', 'Qwen Code · Alibaba', 'Kimi CLI · Moonshot AI', 'GitHub Copilot CLI', 'Cursor CLI', 'English', '日本語', 'Tiếng Việt'])
+    'copilot', 'cursor-agent', 'Gemini CLI · Google', 'Qwen Code · Alibaba', 'Kimi CLI · Moonshot AI', 'GitHub Copilot CLI', 'Cursor CLI', 'English', '日本語', 'Tiếng Việt', 'Telegram'])
   const i18n = require('./i18n'), problems = [], keys = new Map()
   const placeholders = s => [...new Set([...String(s).matchAll(/\{(\w+)\}/g)].map(m => m[1]))].sort().join(',')
   for (const file of ['main.js', 'core.js', 'renderer.js']) {

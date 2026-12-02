@@ -2003,6 +2003,51 @@ async function readImage(dir, href, fromFile = null) {
   }
 }
 
+// ---- Telegram (main.js sends): chat Markdown → the few tags the Bot API takes (b, i, s, a, code, pre, blockquote); headings,
+// lists and tables become plain lines. html: false, so anything an agent wrote that looks like a tag arrives escaped.
+const telegramMd = new MarkdownIt({ html: false }), escapeHtml = telegramMd.utils.escapeHtml
+const listEnd = (tokens, i) => tokens[i].level ? '' : '\n'
+const pre = (code, lang) => { code = escapeHtml(code.replace(/\n$/, '')); return (lang ? `<pre><code class="language-${escapeHtml(lang)}">${code}</code></pre>` : `<pre>${code}</pre>`) + '\n\n' }
+Object.assign(telegramMd.renderer.rules, {
+  paragraph_open: () => '', paragraph_close: (tokens, i) => tokens[i].hidden ? '\n' : '\n\n', // hidden: an item of a tight list
+  heading_open: () => '<b>', heading_close: () => '</b>\n\n',
+  bullet_list_open: () => '', ordered_list_open: () => '', bullet_list_close: listEnd, ordered_list_close: listEnd, list_item_close: () => '',
+  list_item_open: (tokens, i) => '  '.repeat((tokens[i].level - 1) / 2) + (/[.)]/.test(tokens[i].markup) ? tokens[i].info + '. ' : '• '),
+  blockquote_open: () => '<blockquote>', blockquote_close: () => '</blockquote>\n',
+  fence: (tokens, i) => pre(tokens[i].content, tokens[i].info.trim().split(/\s+/)[0]), code_block: (tokens, i) => pre(tokens[i].content),
+  hr: () => '———\n\n', hardbreak: () => '\n',
+  table_open: () => '', table_close: () => '\n', thead_open: () => '', thead_close: () => '', tbody_open: () => '', tbody_close: () => '',
+  tr_open: () => '', tr_close: () => '\n', th_open: () => '<b>', th_close: () => '</b> | ', td_open: () => '', td_close: () => ' | ',
+  image: (tokens, i) => '🖼 ' + escapeHtml(tokens[i].content), // main.js sends the picture itself after the text
+  // on a phone only a web link is a link; a path in the project is shown after its text
+  link_open: (tokens, i, options, env) => {
+    const href = tokens[i].attrGet('href') || '', web = /^https?:\/\//i.test(href)
+    ;(env.links ||= []).push(web ? null : href)
+    return web ? `<a href="${escapeHtml(href)}">` : ''
+  },
+  link_close: (tokens, i, options, env) => { const href = env.links.pop(); return href === null ? '</a>' : ` (${escapeHtml(href)})` },
+})
+const outsidePre = (html, pattern, to) => html.replace(new RegExp('(<pre>[\\s\\S]*?</pre>)|' + pattern, 'g'), (match, code) => code || to) // code stays as written
+function telegramHtml(text, head = '') {
+  let html = telegramMd.render(String(text), {})
+  html = outsidePre(html, ' \\| (?=\\n)', '') // the separator after a table row's last cell
+  html = outsidePre(outsidePre(html, '\\n+(?=</blockquote>)', ''), '\\n{3,}', '\n\n').trim()
+  return (head ? `<b>${escapeHtml(head)}</b>\n` : '') + html
+}
+// A long message goes out in parts cut at line ends, each small enough for Telegram (4096 characters once parsed). A code
+// fence cut in two is closed and opened again, so both parts still show as code.
+function telegramParts(text, limit = 3800) {
+  const parts = [], lines = String(text).split('\n').flatMap(line => line.match(new RegExp(`.{1,${limit}}`, 'gsu')) || [''])
+  let part = '', fenced = false
+  for (const line of lines) {
+    if (part.trim() && part.length + line.length + 1 > limit) { parts.push(fenced ? part + '\n```' : part); part = fenced ? '```' : '' }
+    part += (part ? '\n' : '') + line
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
+  }
+  if (part.trim()) parts.push(part)
+  return parts
+}
+
 // i18n-off: everything up to validSummary builds the agents' prompt
 const fmt = msgs => msgs.map(m => `[${m.from}] ${m.retracted ? '(tin đã được thu hồi, bỏ qua)' : m.text}`).join('\n')
 const scope = agent => {
@@ -2551,4 +2596,4 @@ module.exports = { CHAT_DIR, chat, chatName, useBox, boxes, createBox, CLI, CLI_
   timeoutMinutes, sessionTokenLimit, sessions, setSession, sessionRotationPending, readHandoff, writeHandoff,
   mentions, files, normalizeScope, ownsList, winArg, spawnCli, shimTarget, normalizeAllowedCommands, scopeAllows, scopeLocks, lockConflict, snapshot, changedPaths, promptIndexed, run, runCommand, groupAlive,
   migrateTaskScope, parseTaskDefinitions, taskBoardIndexed, parseTaskStatusBlock, parseRunCommandBlock, parseHandoffBlock, validateTaskChanges, validTaskSpec,
-  decodedPath, resolveProjectFile, readProjectFile, readBoundedFile, isSvgBytes, imageType, IMAGE_MIME, IMAGE_EXTENSIONS, saveImage, readImage, modelLabel }
+  decodedPath, resolveProjectFile, readProjectFile, readBoundedFile, isSvgBytes, imageType, IMAGE_MIME, IMAGE_EXTENSIONS, saveImage, readImage, modelLabel, telegramHtml, telegramParts }

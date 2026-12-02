@@ -54,6 +54,8 @@ if (process.isMainFrame !== false) {
     pickCliPath: bin => ipcRenderer.invoke('pickCliPath', bin),
     checkClis: (bin = null) => ipcRenderer.invoke('checkClis', bin),
     theme: source => ipcRenderer.invoke('theme', source),
+    telegram: () => ipcRenderer.invoke('telegram'),
+    setTelegram: request => ipcRenderer.invoke('setTelegram', request),
     sessions: dir => ipcRenderer.invoke('sessions', dir),
     cliSessions: (cli, dir, agentName = null) => ipcRenderer.invoke('cliSessions', cli, dir, agentName),
     models: cli => ipcRenderer.invoke('models', cli),
